@@ -1,0 +1,25 @@
+set_charge_preferences:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: eon_next_home
+    target_charge:
+      example: 80
+      selector:
+        number:
+          min: 10
+          max: 100
+          step: 5
+          unit_of_measurement: "%"
+          mode: slider
+    ready_by:
+      example: "07:00"
+      selector:
+        time:
+replan:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: eon_next_home

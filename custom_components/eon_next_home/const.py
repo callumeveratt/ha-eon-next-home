@@ -262,6 +262,12 @@ DEFAULT_READY_BY = "07:00"
 # "outside_home_assistant" (the E.ON Next app, or E.ON itself)
 EVENT_PREFERENCES_CHANGED = f"{DOMAIN}_preferences_changed"
 
+SERVICE_SET_CHARGE_PREFERENCES = "set_charge_preferences"
+SERVICE_REPLAN = "replan"
+ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+ATTR_TARGET_CHARGE = "target_charge"
+ATTR_READY_BY = "ready_by"
+
 # SmartFlexDeviceState values in which Kraken can smart-charge the car right now
 # (at home, plugged in and controllable). Any other state means E.ON can't plan:
 # e.g. SMART_CONTROL_NOT_AVAILABLE (away or unplugged), LOST_CONNECTION, SMART_CONTROL_OFF.

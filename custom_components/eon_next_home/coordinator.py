@@ -267,6 +267,30 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         finally:
             self._prefs_writing -= 1
 
+    async def async_replan(self) -> dict[str, Any]:
+        """Ask E.ON to plan the charging again.
+
+        E.ON re-plans whenever the preferences change, so the target charge is
+        moved 5% and put straight back: the same thing that works by hand in the
+        E.ON Next app when its plan doesn't line up with the ready-by time. The
+        net result is no change, so no preferences_changed event is fired.
+        """
+        current = describe_preferences(
+            _schedules_of(_ev_device(await self._async_read_preferences()))
+        )
+        target = current["target_charge"] or DEFAULT_TARGET_SOC
+        nudge = target - 5 if target - 5 >= 10 else target + 5
+        # Only the target is given: each write keeps the ready-by time E.ON holds
+        await self.async_set_charge_preferences(nudge, announce=False)  # pragma: no mutate: None and False are both falsy
+        try:
+            result = await self.async_set_charge_preferences(target, announce=False)  # pragma: no mutate: None and False are both falsy
+        except HomeAssistantError as err:
+            raise HomeAssistantError(
+                f"E.ON Next may have been left at {nudge}% while re-planning: {err}"
+            ) from err
+        await self.async_request_refresh()
+        return result
+
     async def _async_read_preferences(self) -> dict[str, Any]:
         """The account's devices with their preferences, as E.ON holds them now."""
         return await self.async_graphql_query(
