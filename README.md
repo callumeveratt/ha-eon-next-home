@@ -156,6 +156,7 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 - EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly and meter readings once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
+- **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan, so a new plan or a problem shows quickly, and half as often (up to an hour) while no car is plugged in and nothing is planned. The rest of the time it uses the scan interval. Over a day it usually makes fewer requests than polling at the scan interval
 - Setting the **Target Charge** or **Ready By** entities writes back to the API immediately via the `setVehicleChargePreferences` mutation
 - Authentication exchanges your API key for short-lived Kraken access tokens (≈1 hour), which are renewed automatically
 - If E.ON Next rejects the API key (e.g. it was replaced by generating a new one), Home Assistant will prompt you to enter the new key

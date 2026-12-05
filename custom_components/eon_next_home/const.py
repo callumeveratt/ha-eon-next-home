@@ -20,6 +20,14 @@ CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_SCAN_INTERVAL = 15  # minutes
 MIN_SCAN_INTERVAL = 2       # hard floor — below this risks rate-limiting
 
+# Adaptive polling (opt-in): poll every MIN_SCAN_INTERVAL minutes for a short
+# while after the car is plugged in or unplugged or E.ON changes its plan (when
+# E.ON is working out what to do), and less often while no car is plugged in
+CONF_ADAPTIVE_POLLING = "adaptive_polling"
+ADAPTIVE_BUSY_MINUTES = 15   # how long the faster polling lasts after a change
+ADAPTIVE_IDLE_FACTOR = 2     # nothing plugged in: this many times the scan interval...
+ADAPTIVE_IDLE_MAX = 60       # ...but no more than this many minutes
+
 # ── GraphQL ────────────────────────────────────────────────────────────────────
 # E.ON Next moved customer sign-in to Auth0 in Oct 2026 and removed email/password
 # from obtainKrakenToken, so we authenticate with the account's live API key.
