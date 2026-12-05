@@ -402,7 +402,7 @@ async def test_failed_reimport_resumes(
 async def test_readings_stale_sensor(
     recorder_mock, hass: HomeAssistant, enable_custom_integrations, freezer: FrozenDateTimeFactory
 ) -> None:
-    """Off while readings are fresh; on the moment the latest is 72 hours old, even if imports fail."""
+    """Off while readings are fresh; on the moment the latest is 96 hours old, even if imports fail."""
     from homeassistant.helpers.update_coordinator import UpdateFailed
 
     freezer.move_to("2026-11-03T21:00:00+00:00")
@@ -416,7 +416,7 @@ async def test_readings_stale_sensor(
     assert state.state == "off"
     assert state.attributes["device_class"] == "problem"
     assert state.attributes["readings_up_to"] == "2026-11-02T00:00:00+00:00"
-    assert state.attributes["stale_after_hours"] == 72
+    assert state.attributes["stale_after_hours"] == 96
     assert state.attributes["last_import_succeeded"] is True
     # Gas is supplied (it has a tariff) but E.ON has never sent a reading
     assert hass.states.get("binary_sensor.e_on_next_energy_gas_readings_stale").state == "unknown"
@@ -430,18 +430,18 @@ async def test_readings_stale_sensor(
     assert state.state == "off"
     assert state.attributes["last_import_succeeded"] is False
 
-    # One second before 72 hours: still off. At 72 hours the timer turns it on with no import
-    freezer.move_to("2026-11-04T23:59:59+00:00")
+    # One second before 96 hours: still off. At 96 hours the timer turns it on with no import
+    freezer.move_to("2026-11-05T23:59:59+00:00")
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get(elec).state == "off"
-    freezer.move_to("2026-11-05T00:00:00+00:00")
+    freezer.move_to("2026-11-06T00:00:00+00:00")
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get(elec).state == "on"
 
     # New readings arrive: back off
-    fake.readings["electricity"] += _half_hours(datetime(2026, 11, 2, tzinfo=UTC), 48 * 2, 0.25, 24.355)
+    fake.readings["electricity"] += _half_hours(datetime(2026, 11, 2, tzinfo=UTC), 48 * 3, 0.25, 24.355)
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
         new=lambda self, q, v=None: fake.query(self, q, v),
@@ -450,5 +450,5 @@ async def test_readings_stale_sensor(
         await hass.async_block_till_done()
     state = hass.states.get(elec)
     assert state.state == "off"
-    assert state.attributes["readings_up_to"] == "2026-11-04T00:00:00+00:00"
+    assert state.attributes["readings_up_to"] == "2026-11-05T00:00:00+00:00"
     assert state.attributes["last_import_succeeded"] is True
