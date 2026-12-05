@@ -24,6 +24,7 @@ from .const import ATTRIBUTION, DOMAIN
 from .coordinator import EonNextEVCoordinator, _ev_device
 from .energy import (
     CURRENCY,
+    DayTotal,
     EonNextConsumptionCoordinator,
     EonNextData,
     EonNextTariffCoordinator,
@@ -188,6 +189,8 @@ async def async_setup_entry(
             EonNextRateSensor(data.tariffs, fuel),
             EonNextStandingChargeSensor(data.tariffs, fuel),
             EonNextDataUpToSensor(data.consumption, fuel),
+            EonNextPreviousDayConsumptionSensor(data.consumption, fuel),
+            EonNextPreviousDayCostSensor(data.consumption, fuel),
         ]
     async_add_entities(entities)
 
@@ -323,6 +326,79 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
     def native_value(self) -> datetime | None:
         """Return when the latest reading ends."""
         return (self.coordinator.data or {}).get(self.fuel)
+
+
+class _EonNextPreviousDaySensor(CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity):
+    """Base for a total over the latest whole day E.ON Next has readings for.
+
+    Readings arrive 1-2 days late, so this is usually yesterday or the day
+    before: the `date` attribute says which.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str, kind: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator)
+        self.fuel = fuel
+        self._attr_name = f"{fuel.capitalize()} Previous Day {kind.capitalize()}"
+        self._attr_unique_id = f"{coordinator.account_number}_{fuel}_previous_day_{kind}"
+        self._attr_device_info = coordinator.device_info
+
+    @property
+    def day(self) -> DayTotal | None:
+        """The latest whole day of readings for this fuel."""
+        return self.coordinator.previous_day.get(self.fuel)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Which day the total is for."""
+        day = self.day
+        if day is None:
+            return None
+        return {
+            "date": day.day.isoformat(),
+            "start": day.start.isoformat(),
+            "end": day.end.isoformat(),
+        }
+
+
+class EonNextPreviousDayConsumptionSensor(_EonNextPreviousDaySensor):
+    """kWh used on the latest whole day of readings."""
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "consumption")
+        self._attr_icon = "mdi:meter-gas" if fuel == "gas" else "mdi:meter-electric"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the day's consumption."""
+        return round(self.day.kwh, 3) if self.day else None
+
+
+class EonNextPreviousDayCostSensor(_EonNextPreviousDaySensor):
+    """What E.ON Next charged for the latest whole day, excluding the standing charge."""
+
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_icon = "mdi:cash"
+    _attr_native_unit_of_measurement = CURRENCY
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "cost")
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the day's cost, or None if E.ON Next didn't cost every half-hour."""
+        day = self.day
+        return None if day is None or day.cost is None else round(day.cost, 4)
 
 
 class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):
