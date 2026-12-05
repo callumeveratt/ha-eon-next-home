@@ -167,6 +167,8 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 
 Pull requests are welcome. If you find a bug or want to request a feature (e.g. solar or export), please open an [issue](https://github.com/callumeveratt/ha-eon-next-home/issues).
 
+When reporting a bug, attach the integration's diagnostics: **Settings → Devices & services → E.ON Next Home → ⋮ → Download diagnostics**. It holds what the integration last read from E.ON Next (the car's status and charging plan, tariff rates, when each part last updated and any error) with the API key, access token, account number, E.ON's device IDs and the car's name removed.
+
 ---
 
 ## Disclaimer
