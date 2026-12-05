@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from homeassistant.core import CALLBACK_TYPE, callback
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION
+from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES
+from .coordinator import EonNextEVCoordinator
 from .energy import EonNextTariffCoordinator, FuelTariff
 
 
@@ -79,4 +81,97 @@ class EonNextTariffEntity(CoordinatorEntity[EonNextTariffCoordinator]):
     def _at_boundary(self, _now: datetime) -> None:
         self._unsub_boundary = None
         self._schedule_boundary()
+        self.async_write_ha_state()
+
+
+def smart_slots(ev_data: dict[str, Any] | None) -> list[tuple[datetime, datetime]]:
+    """E.ON's planned smart-charging slots as (start, end), earliest first.
+
+    Boost slots are left out: E.ON bills boost charging at the normal rate.
+    Slots without a UTC offset are skipped, as they can't be placed in time.
+    """
+    slots = []
+    for d in (ev_data or {}).get("plannedDispatches") or []:
+        if ((d.get("meta") or {}).get("source")) != DISPATCH_TYPE_SOURCES["SMART"]:
+            continue
+        start = dt_util.parse_datetime(d.get("start") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        end = dt_util.parse_datetime(d.get("end") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+        if start and end and start.tzinfo and end.tzinfo:
+            slots.append((start, end))
+    return sorted(slots)
+
+
+class EonNextCheapRateEntity(EonNextTariffEntity):
+    """An electricity tariff entity that also knows about smart-charging slots.
+
+    On Next Drive Smart, E.ON bills the whole home at the off-peak rate while
+    one of its smart-charging slots is running, as well as in the overnight
+    off-peak window. So these entities follow the EV coordinator too, and
+    wake at each slot's start and end as well as at each rate change.
+    """
+
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator, key: str
+    ) -> None:
+        """Initialise the entity."""
+        super().__init__(coordinator, "electricity", key)
+        self._ev = ev
+        self._unsub_slot: CALLBACK_TYPE | None = None  # pragma: no mutate: None and "" are both falsy
+
+    def cheap_reason(self) -> str | None:
+        """Why electricity is cheap right now: "off_peak", "smart_charge_slot" or None.
+
+        Off-peak wins when both apply. None if the tariff has no off-peak rate.
+        """
+        tariff = self.tariff
+        if not tariff or tariff.off_peak_rate is None:
+            return None
+        now = dt_util.utcnow()
+        rate = tariff.rate_at(now)
+        if rate is not None and rate <= tariff.off_peak_rate:
+            return "off_peak"
+        if any(start <= now < end for start, end in smart_slots(self._ev.data)):
+            return "smart_charge_slot"
+        return None
+
+    async def async_added_to_hass(self) -> None:
+        """Follow the EV coordinator's plan as well as the tariff."""
+        await super().async_added_to_hass()
+        self.async_on_remove(self._ev.async_add_listener(self._ev_updated))
+        self._schedule_slot()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Stop tracking slot boundaries."""
+        self._cancel_slot()
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _ev_updated(self) -> None:
+        self._schedule_slot()
+        self.async_write_ha_state()
+
+    @callback
+    def _cancel_slot(self) -> None:
+        if self._unsub_slot:
+            self._unsub_slot()
+            self._unsub_slot = None
+
+    @callback
+    def _schedule_slot(self) -> None:
+        """Wake up at the next smart slot's start or end."""
+        self._cancel_slot()
+        now = dt_util.utcnow()
+        next_change = min(
+            (t for pair in smart_slots(self._ev.data) for t in pair if t > now),
+            default=None,
+        )
+        if next_change:
+            self._unsub_slot = async_track_point_in_utc_time(
+                self.hass, self._at_slot_boundary, next_change
+            )
+
+    @callback
+    def _at_slot_boundary(self, _now: datetime) -> None:
+        self._unsub_slot = None
+        self._schedule_slot()
         self.async_write_ha_state()
