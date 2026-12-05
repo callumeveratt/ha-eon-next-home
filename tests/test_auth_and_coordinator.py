@@ -1247,8 +1247,15 @@ async def test_device_sync_ignores_other_entries_devices(hass, make_coord) -> No
     assert (registry.async_get(stranger.id).manufacturer, registry.async_get(stranger.id).model) == ("X", "Y")
 
 
+def _made_before_1_2(make_coord):
+    """A coordinator for an entry migrated from before minor version 2."""
+    return make_coord(
+        data={**BASE_DATA, "token_expiry": int(time.time()) + 10_000, "name_device_after_vehicle": True}
+    )
+
+
 async def test_device_info_describes_the_vehicle(make_coord) -> None:
-    coord = make_coord()
+    coord = _made_before_1_2(make_coord)
     coord.data = {
         "devices": [
             {"deviceType": "HEAT_PUMP", "name": "Pump"},
@@ -1265,11 +1272,28 @@ async def test_device_info_describes_the_vehicle(make_coord) -> None:
 
 @pytest.mark.parametrize("data", [None, {}, {"devices": None}, {"devices": []}])
 async def test_device_info_falls_back_when_there_is_nothing_yet(make_coord, data) -> None:
-    coord = make_coord()
+    coord = _made_before_1_2(make_coord)
     coord.data = data
     info = coord.device_info
     assert (info["name"], info["manufacturer"], info["model"]) == ("E.ON Next EV", "E.ON Next", None)
     assert coord.ev_device_id is None
+    new = make_coord()
+    new.data = data
+    assert (new.device_info["name"], new.device_info["manufacturer"]) == ("E.ON Next", "E.ON Next")
+
+
+@pytest.mark.parametrize("flag", [None, False])
+async def test_new_entries_keep_one_device_name_whichever_car_is_linked(make_coord, flag) -> None:
+    data = {**BASE_DATA, "token_expiry": int(time.time()) + 10_000}
+    if flag is not None:
+        data["name_device_after_vehicle"] = flag
+    coord = make_coord(data=data)
+    for name, make, model in (("My Tesla", "Tesla", "Model 3"), ("Skoda Enyaq", "Skoda", "Enyaq")):
+        coord.data = {"devices": [{"deviceType": "ELECTRIC_VEHICLES", "name": name, "make": make, "model": model}]}
+        info = coord.device_info
+        # The make and model follow the car; the name (and so every entity's
+        # friendly name) doesn't
+        assert (info["name"], info["manufacturer"], info["model"]) == ("E.ON Next", make, model)
 
 
 # ── __init__: setup, unload and reload ─────────────────────────────────────────
@@ -1330,6 +1354,23 @@ async def test_unloading_the_entry_closes_its_session(
     assert session.closed
     assert entry.entry_id not in hass.data[DOMAIN]
     assert entry.state is ConfigEntryState.NOT_LOADED
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_setting_up_an_older_entry_keeps_the_device_named_after_the_car(
+    recorder_mock, hass, enable_custom_integrations, spied_sessions
+) -> None:
+    from homeassistant.helpers import device_registry as dr
+
+    entry = _integration_entry(hass)
+    assert entry.minor_version == 1
+    assert await _set_up(hass, entry)
+    assert entry.minor_version == 2
+    assert entry.data["name_device_after_vehicle"] is True
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, ACCOUNT)})
+    # The car-name path (FakeKraken's EV has no name, so its fallback), not the
+    # fixed "E.ON Next" new entries get
+    assert device.name == "E.ON Next EV"
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
