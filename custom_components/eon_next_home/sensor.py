@@ -28,7 +28,7 @@ from .energy import (
     EonNextData,
     EonNextTariffCoordinator,
 )
-from .energy_entity import EonNextTariffEntity
+from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
 
 
@@ -189,6 +189,9 @@ async def async_setup_entry(
             EonNextStandingChargeSensor(data.tariffs, fuel),
             EonNextDataUpToSensor(data.consumption, fuel),
         ]
+    electricity = (data.tariffs.data or {}).get("electricity")
+    if electricity and electricity.is_time_of_use:
+        entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
     async_add_entities(entities)
 
 
@@ -406,3 +409,37 @@ class EonNextCharged24hSensor(_EonNextHistorySensor):
         """Every completed slot, with where the car was (at_home / away)."""
         completed = (self.coordinator.data or {}).get("completed") or {}
         return {"slots": completed.get("slots") or []}
+
+
+class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
+    """The electricity rate the whole home is actually paying right now.
+
+    The same as Electricity Current Rate, except while one of E.ON's
+    smart-charging slots is running: then it's the off-peak rate, which E.ON
+    charges for the whole home on Next Drive Smart. Use it to price usage.
+    """
+
+    _attr_icon = "mdi:currency-gbp"
+    _attr_native_unit_of_measurement = f"{CURRENCY}/{UnitOfEnergy.KILO_WATT_HOUR}"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 4
+
+    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, ev, "effective_rate")
+        self._attr_name = "Electricity Effective Rate"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the rate being charged now."""
+        tariff = self.tariff
+        if not tariff:
+            return None
+        if self.cheap_reason() == "smart_charge_slot":
+            return tariff.off_peak_rate
+        return tariff.rate_at(dt_util.utcnow())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Why the rate is what it is: "off_peak", "smart_charge_slot" or None."""
+        return {"reason": self.cheap_reason()}
