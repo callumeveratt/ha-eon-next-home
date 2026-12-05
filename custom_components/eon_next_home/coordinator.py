@@ -29,10 +29,12 @@ from .auth import (
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
+    CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
     DEFAULT_SCAN_INTERVAL,
+    DEVICE_NAME,
     DISPATCH_TYPE_SOURCES,
     DOMAIN,
     ISSUE_VEHICLE_LINK,
@@ -159,9 +161,14 @@ class EonNextEVCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def device_info(self) -> DeviceInfo:
         """Return DeviceInfo for the EV device (used by all entity platforms)."""
         ev_device = _ev_device(self.data)
+        name = (
+            ev_device.get("name", "E.ON Next EV")
+            if self._entry.data.get(CONF_NAME_DEVICE_AFTER_VEHICLE)
+            else DEVICE_NAME
+        )
         return DeviceInfo(
             identifiers={(DOMAIN, self.account_number)},
-            name=ev_device.get("name", "E.ON Next EV"),
+            name=name,
             manufacturer=ev_device.get("make") or "E.ON Next",
             model=ev_device.get("model"),
             configuration_url="https://home.eonnext.com",

@@ -8,7 +8,7 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 
-from .const import DOMAIN
+from .const import CONF_NAME_DEVICE_AFTER_VEHICLE, DOMAIN
 from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
 from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
 from .history import EonNextChargingHistoryCoordinator
@@ -22,6 +22,27 @@ PLATFORMS: list[Platform] = [
     Platform.SWITCH,
     Platform.TIME,
 ]
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Bring an older config entry up to date.
+
+    1.2 (minor version 2): the device used to be named after the car E.ON is
+    linked to, renaming itself (and every entity's friendly name) when E.ON
+    switched cars. New entries use a fixed name; entries made before keep the
+    old behaviour so nothing of the user's is renamed.
+    """
+    if entry.version > 1:
+        # Made by a newer version of the integration: can't be read safely
+        return False
+    if entry.minor_version < 2:
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_NAME_DEVICE_AFTER_VEHICLE: True},
+            minor_version=2,
+        )
+        _LOGGER.debug("Migrated E.ON Next entry %s to version 1.2", entry.entry_id)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
