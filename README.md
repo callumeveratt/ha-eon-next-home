@@ -69,6 +69,7 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Vehicle Link Problem | On when E.ON reports a problem with its link to the car: one of its alert messages, a lost connection or a failed authorisation with the car maker. Until it's fixed E.ON plans no charging. Attributes `details`, `alerts` (message and time) and `reauthentication_supported`. A repair also appears under Settings → Repairs while it's on |
 | Ready For Smart Charging | On when E.ON can smart-charge the car now: home, plugged in and controllable (`smart_control_capable`, `smart_control_in_progress` or `boosting`). Off when the app would show the car as unplugged or unavailable, even before any slot is planned. Unknown if E.ON doesn't report a state |
 | Electricity Off-Peak | On during the tariff's cheapest window (e.g. 00:00–06:00 on Next Drive). Only created on time-of-use tariffs |
+| Electricity Readings Stale / Gas Readings Stale | Diagnostic. On when E.ON Next's latest reading for that fuel is more than 3 days old. Readings normally arrive 1-2 days late, so this means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` |
 
 ### 🔘 Switches
 

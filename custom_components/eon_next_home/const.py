@@ -144,6 +144,11 @@ GATEWAY_TIMEOUT_STATUSES = (502, 503, 504)
 # After a failed import, try again this soon instead of waiting a whole day
 CONSUMPTION_RETRY_INTERVAL = 60  # minutes
 
+# Readings normally arrive 1-2 days late. Once the latest one is older than
+# this, the "Readings Stale" binary sensor turns on (a DCC, meter or consent
+# problem, or the import failing), well before a gap shows on the dashboard
+READINGS_STALE_HOURS = 72
+
 # Bump to make every install re-import its full history once (e.g. after a
 # fix to how readings are fetched).
 STATISTICS_VERSION = 2
