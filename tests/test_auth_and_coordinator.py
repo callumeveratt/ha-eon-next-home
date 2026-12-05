@@ -1367,7 +1367,13 @@ async def test_setting_up_an_older_entry_keeps_the_device_named_after_the_car(
     assert await _set_up(hass, entry)
     assert entry.minor_version == 2
     assert entry.data["name_device_after_vehicle"] is True
-    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, ACCOUNT)})
+    # Through the entry's own devices: async_get_device is deprecated (and
+    # raises in tests) on newer Home Assistant
+    (device,) = [
+        d
+        for d in dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+        if (DOMAIN, ACCOUNT) in d.identifiers
+    ]
     # The car-name path (FakeKraken's EV has no name, so its fallback), not the
     # fixed "E.ON Next" new entries get
     assert device.name == "E.ON Next EV"
