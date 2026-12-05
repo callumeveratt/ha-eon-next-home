@@ -85,12 +85,14 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV and energy binary sensor entities."""
     data: EonNextData = hass.data[DOMAIN][entry.entry_id]
-    entities: list[BinarySensorEntity] = [
-        EonNextEVBinarySensor(data.ev, description)
-        for description in BINARY_SENSOR_DESCRIPTIONS
-    ]
-    entities.append(EonNextSlotActiveBinarySensor(data.ev))
-    entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
+    entities: list[BinarySensorEntity] = []
+    if data.ev.has_ev:
+        entities += [
+            EonNextEVBinarySensor(data.ev, description)
+            for description in BINARY_SENSOR_DESCRIPTIONS
+        ]
+        entities.append(EonNextSlotActiveBinarySensor(data.ev))
+        entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.is_time_of_use:
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))

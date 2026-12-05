@@ -45,10 +45,11 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV switch entities."""
     coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
-    async_add_entities([
-        EonNextEVBoostChargeSwitch(coordinator),
-        EonNextEVSmartControlSwitch(coordinator),
-    ])
+    if coordinator.has_ev:
+        async_add_entities([
+            EonNextEVBoostChargeSwitch(coordinator),
+            EonNextEVSmartControlSwitch(coordinator),
+        ])
 
 
 class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], SwitchEntity):

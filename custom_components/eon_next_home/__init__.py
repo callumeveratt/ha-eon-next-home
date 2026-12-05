@@ -53,12 +53,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, consumption.async_refresh(), f"{DOMAIN}_consumption_import"
     )
 
-    # History is extra information, so don't hold up setup for it: its sensors
-    # show unknown until the first answer, and a failure just retries on schedule
-    history = EonNextChargingHistoryCoordinator(hass, coordinator)
-    entry.async_create_background_task(
-        hass, history.async_refresh(), f"{DOMAIN}_charging_history"
-    )
+    # Accounts without an EV (energy-only customers) have no history to fetch
+    history = None
+    if not coordinator.has_ev:
+        # The EV entities are only created when an EV exists, so reload once one
+        # shows up. The listener also keeps the EV coordinator polling.
+        reloading = False
+
+        @callback
+        def _reload_when_ev_appears() -> None:
+            nonlocal reloading
+            if coordinator.has_ev and not reloading:
+                reloading = True
+                _LOGGER.info("An EV has appeared on the account; reloading to add its entities")
+                hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+
+        entry.async_on_unload(coordinator.async_add_listener(_reload_when_ev_appears))
+    else:
+        # History is extra information, so don't hold up setup for it: its sensors
+        # show unknown until the first answer, and a failure just retries on schedule
+        history = EonNextChargingHistoryCoordinator(hass, coordinator)
+        entry.async_create_background_task(
+            hass, history.async_refresh(), f"{DOMAIN}_charging_history"
+        )
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
         ev=coordinator, tariffs=tariffs, consumption=consumption, history=history

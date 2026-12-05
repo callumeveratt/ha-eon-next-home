@@ -175,9 +175,11 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV and energy sensor entities."""
     data: EonNextData = hass.data[DOMAIN][entry.entry_id]
-    entities: list[SensorEntity] = [
-        EonNextEVSensor(data.ev, description) for description in SENSOR_DESCRIPTIONS
-    ]
+    entities: list[SensorEntity] = []
+    if data.ev.has_ev:
+        entities += [
+            EonNextEVSensor(data.ev, description) for description in SENSOR_DESCRIPTIONS
+        ]
     if data.history is not None:
         entities += [
             EonNextLastSessionSensor(data.history, data.ev),

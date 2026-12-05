@@ -25,7 +25,8 @@ async def async_setup_entry(
 ) -> None:
     """Set up E.ON Next EV time entities."""
     coordinator: EonNextEVCoordinator = hass.data[DOMAIN][entry.entry_id].ev
-    async_add_entities([EonNextEVReadyByTime(coordinator)])
+    if coordinator.has_ev:
+        async_add_entities([EonNextEVReadyByTime(coordinator)])
 
 
 def _parse_time(value: str | None) -> time | None:
