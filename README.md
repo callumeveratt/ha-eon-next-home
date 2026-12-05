@@ -89,6 +89,31 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 |--------|-------------|----------|
 | Ready By | Time the car should be fully charged by | Config |
 
+E.ON keeps the target charge and ready-by time together, so changing one sends the other back as E.ON holds it right now (read fresh, not from the last poll). Every change is then read back from E.ON: if E.ON doesn't keep it, you get an error saying what it shows instead.
+
+### 📣 Events
+
+`eon_next_home_preferences_changed` fires whenever the target charge or ready-by time changes. `changed_by` says who changed it:
+
+- `home_assistant`: this integration, once E.ON has confirmed the change
+- `outside_home_assistant`: the E.ON Next app, or E.ON itself. E.ON sometimes resets a car to its own defaults (e.g. 80% by 08:00) after syncing with it, which this catches at the next poll
+
+The event data also has `target_charge`, `ready_by`, `same_every_day`, `previous_target_charge`, `previous_ready_by`, `vehicle`, `device_id` and `config_entry_id`. Nothing fires on the first poll after start-up or when E.ON switches to another car. For example, to hear about it when E.ON changes your settings:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: eon_next_home_preferences_changed
+    event_data:
+      changed_by: outside_home_assistant
+actions:
+  - action: notify.notify
+    data:
+      message: >-
+        E.ON changed the {{ trigger.event.data.vehicle }} to
+        {{ trigger.event.data.target_charge }}% by {{ trigger.event.data.ready_by }}
+```
+
 ---
 
 ## Installation
@@ -156,7 +181,7 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 - EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly and meter readings once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
-- Setting the **Target Charge** or **Ready By** entities writes back to the API immediately via the `setVehicleChargePreferences` mutation
+- Setting the **Target Charge** or **Ready By** entities writes back to the API immediately via the `setDevicePreferences` mutation, then reads the preferences back to confirm E.ON kept them
 - Authentication exchanges your API key for short-lived Kraken access tokens (≈1 hour), which are renewed automatically
 - If E.ON Next rejects the API key (e.g. it was replaced by generating a new one), Home Assistant will prompt you to enter the new key
 - All API calls are made over HTTPS

@@ -239,6 +239,29 @@ mutation SetDevicePreferences($input: SmartFlexDevicePreferencesInput!) {
 }
 """
 
+# Read back after every write: E.ON can accept a change and still not keep it
+# (it sometimes resets the car to its own defaults), so a write is only
+# confirmed once E.ON shows the new schedules
+QUERY_DEVICE_PREFERENCES = """
+query GetDevicePreferences($accountNumber: String!) {
+  devices(accountNumber: $accountNumber) {
+    id
+    name
+    deviceType
+    preferences { schedules { dayOfWeek time max } }
+  }
+}
+"""
+
+# Used when E.ON reports no preferences to fill a value the caller didn't give
+DEFAULT_TARGET_SOC = 80
+DEFAULT_READY_BY = "07:00"
+
+# Fired when the target charge or ready-by time changes. changed_by is
+# "home_assistant" (a write from this integration, once E.ON confirms it) or
+# "outside_home_assistant" (the E.ON Next app, or E.ON itself)
+EVENT_PREFERENCES_CHANGED = f"{DOMAIN}_preferences_changed"
+
 # SmartFlexDeviceState values in which Kraken can smart-charge the car right now
 # (at home, plugged in and controllable). Any other state means E.ON can't plan:
 # e.g. SMART_CONTROL_NOT_AVAILABLE (away or unplugged), LOST_CONNECTION, SMART_CONTROL_OFF.
