@@ -51,7 +51,11 @@
         "title": "E.ON Next Home Options",
         "description": "⚠️ Setting the scan interval too low may cause E.ON Next to rate-limit or block your account. 15 minutes is recommended.",
         "data": {
-          "scan_interval": "Scan interval (minutes)"
+          "scan_interval": "Scan interval (minutes)",
+          "adaptive_polling": "Adaptive polling"
+        },
+        "data_description": {
+          "adaptive_polling": "Poll every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan, and half as often (up to an hour) while no car is plugged in. Otherwise the scan interval above."
         }
       }
     }
