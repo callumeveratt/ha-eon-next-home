@@ -89,6 +89,46 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 |--------|-------------|----------|
 | Ready By | Time the car should be fully charged by | Config |
 
+E.ON keeps the target charge and ready-by time together, so changing one sends the other back as E.ON holds it right now (read fresh, not from the last poll). Every change is then read back from E.ON: if E.ON doesn't keep it, you get an error saying what it shows instead.
+
+### ▶️ Actions
+
+| Action | What it does |
+|--------|--------------|
+| `eon_next_home.set_charge_preferences` | Sets the target charge (`target_charge`, 10–100%), the ready-by time (`ready_by`) or both in one call, then checks E.ON kept them. A value you leave out stays as E.ON holds it. Returns what E.ON now holds |
+| `eon_next_home.replan` | Asks E.ON to plan the charging again by moving the target charge 5% and straight back, the same trick that works by hand in the app when E.ON's slots don't line up with the ready-by time. Returns what E.ON holds afterwards |
+
+Both take an optional `config_entry_id`, only needed if you have more than one E.ON Next account set up. For example, to charge to 100% by 04:00:
+
+```yaml
+action: eon_next_home.set_charge_preferences
+data:
+  target_charge: 100
+  ready_by: "04:00"
+```
+
+### 📣 Events
+
+`eon_next_home_preferences_changed` fires whenever the target charge or ready-by time changes. `changed_by` says who changed it:
+
+- `home_assistant`: this integration, once E.ON has confirmed the change
+- `outside_home_assistant`: the E.ON Next app, or E.ON itself. E.ON sometimes resets a car to its own defaults (e.g. 80% by 08:00) after syncing with it, which this catches at the next poll
+
+The event data also has `target_charge`, `ready_by`, `same_every_day`, `previous_target_charge`, `previous_ready_by`, `vehicle`, `device_id` and `config_entry_id`. Nothing fires on the first poll after start-up or when E.ON switches to another car. To put your settings back when E.ON changes them:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: eon_next_home_preferences_changed
+    event_data:
+      changed_by: outside_home_assistant
+actions:
+  - action: eon_next_home.set_charge_preferences
+    data:
+      target_charge: 100
+      ready_by: "04:00"
+```
+
 ---
 
 ## Installation
@@ -156,7 +196,7 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 - EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly and meter readings once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
-- Setting the **Target Charge** or **Ready By** entities writes back to the API immediately via the `setVehicleChargePreferences` mutation
+- Setting the **Target Charge** or **Ready By** entities (or the `set_charge_preferences` action) writes back to the API immediately via the `setDevicePreferences` mutation, then reads the preferences back to confirm E.ON kept them
 - Authentication exchanges your API key for short-lived Kraken access tokens (≈1 hour), which are renewed automatically
 - If E.ON Next rejects the API key (e.g. it was replaced by generating a new one), Home Assistant will prompt you to enter the new key
 - All API calls are made over HTTPS

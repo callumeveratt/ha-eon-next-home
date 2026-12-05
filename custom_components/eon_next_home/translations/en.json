@@ -61,5 +61,35 @@
       "title": "E.ON Next can't smart-charge {vehicle}",
       "description": "E.ON Next reports a problem with its link to {vehicle}: {details}.\n\nUntil it is fixed E.ON won't plan any smart charging. Open the E.ON Next Home app and reconnect the vehicle (you may need to sign in to the car maker's account again). This message clears by itself once E.ON reports the link is working."
     }
+  },
+  "services": {
+    "set_charge_preferences": {
+      "name": "Set charge preferences",
+      "description": "Sets the EV's target charge, ready-by time or both in one go, then checks E.ON Next kept them. A value you leave out is kept as E.ON Next holds it now.",
+      "fields": {
+        "config_entry_id": {
+          "name": "E.ON Next account",
+          "description": "Only needed if more than one E.ON Next account is set up."
+        },
+        "target_charge": {
+          "name": "Target charge",
+          "description": "Charge the car to this level (10–100%)."
+        },
+        "ready_by": {
+          "name": "Ready by",
+          "description": "Have the car charged by this time."
+        }
+      }
+    },
+    "replan": {
+      "name": "Re-plan charging",
+      "description": "Asks E.ON Next to plan the charging again, by moving the target charge 5% and straight back. Use it when E.ON's planned slots don't line up with the ready-by time.",
+      "fields": {
+        "config_entry_id": {
+          "name": "E.ON Next account",
+          "description": "Only needed if more than one E.ON Next account is set up."
+        }
+      }
+    }
   }
 }
