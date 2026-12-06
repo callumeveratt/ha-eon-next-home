@@ -17,9 +17,17 @@ set_charge_preferences:
       example: "07:00"
       selector:
         time:
+    wait_for_plan:
+      default: false
+      selector:
+        boolean:
 replan:
   fields:
     config_entry_id:
       selector:
         config_entry:
           integration: eon_next_home
+    wait_for_plan:
+      default: false
+      selector:
+        boolean:

@@ -110,7 +110,25 @@ data:
   ready_by: "04:00"
 ```
 
+Both also take `wait_for_plan`. With it on, the action waits for E.ON to re-plan: it checks E.ON's planned slots every 30 seconds, for up to 10 minutes, until they change and two checks in a row agree. The response then has a `plan` with `changed`, `start` (first slot), `end` (last slot), `energy_kwh` and the `slots`. `changed` is false if E.ON kept the same slots, or didn't re-plan in time. For example, to say when the car will charge:
+
+```yaml
+- action: eon_next_home.set_charge_preferences
+  data:
+    target_charge: 80
+    ready_by: "07:00"
+    wait_for_plan: true
+  response_variable: result
+- action: notify.mobile_app_phone
+  data:
+    message: >
+      {% if result.plan.start %}Charging {{ result.plan.energy_kwh }} kWh from
+      {{ as_timestamp(result.plan.start) | timestamp_custom('%H:%M') }}{% else %}Nothing planned yet{% endif %}
+```
+
 ### 📣 Events
+
+`eon_next_home_plan_changed` fires whenever a poll finds E.ON's planned charging slots have changed: a slot added, removed or moved. A slot whose kWh alone changes doesn't count, as E.ON recalculates that as the car charges. The event data has `start`, `end`, `energy_kwh` and `slots` (as `wait_for_plan` returns them), the same as `previous_start`, `previous_end`, `previous_energy_kwh` and `previous_slots`, and `vehicle`, `device_id` and `config_entry_id`. As with the event below, nothing fires on the first poll or when E.ON switches to another car.
 
 `eon_next_home_preferences_changed` fires whenever the target charge or ready-by time changes. `changed_by` says who changed it:
 
@@ -199,7 +217,7 @@ After updating, Home Assistant will show a **Re-authenticate** card for E.ON Nex
 - EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly and meter readings once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
-- **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval
+- **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged, E.ON changes its plan or the target charge or ready-by time is set from Home Assistant, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval
 - Setting the **Target Charge** or **Ready By** entities (or the `set_charge_preferences` action) writes back to the API immediately via the `setDevicePreferences` mutation, then reads the preferences back to confirm E.ON kept them
 - Authentication exchanges your API key for short-lived Kraken access tokens (≈1 hour), which are renewed automatically
 - If E.ON Next rejects the API key (e.g. it was replaced by generating a new one), Home Assistant will prompt you to enter the new key

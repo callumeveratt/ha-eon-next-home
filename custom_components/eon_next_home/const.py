@@ -267,12 +267,20 @@ DEFAULT_READY_BY = "07:00"
 # "home_assistant" (a write from this integration, once E.ON confirms it) or
 # "outside_home_assistant" (the E.ON Next app, or E.ON itself)
 EVENT_PREFERENCES_CHANGED = f"{DOMAIN}_preferences_changed"
+# Fired when a poll finds E.ON's planned charging slots have changed
+EVENT_PLAN_CHANGED = f"{DOMAIN}_plan_changed"
 
 SERVICE_SET_CHARGE_PREFERENCES = "set_charge_preferences"
 SERVICE_REPLAN = "replan"
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_TARGET_CHARGE = "target_charge"
 ATTR_READY_BY = "ready_by"
+ATTR_WAIT_FOR_PLAN = "wait_for_plan"
+
+# wait_for_plan: E.ON usually re-plans within a few minutes of a change
+PLAN_WAIT_MINUTES = 10
+PLAN_CHECK_SECONDS = 30
+PLAN_CHECKS = PLAN_WAIT_MINUTES * 60 // PLAN_CHECK_SECONDS
 
 # SmartFlexDeviceState values in which Kraken can smart-charge the car right now
 # (at home, plugged in and controllable). Any other state means E.ON can't plan:

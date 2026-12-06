@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
@@ -22,6 +24,7 @@ from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_READY_BY,
     ATTR_TARGET_CHARGE,
+    ATTR_WAIT_FOR_PLAN,
     DOMAIN,
     SERVICE_REPLAN,
     SERVICE_SET_CHARGE_PREFERENCES,
@@ -49,11 +52,17 @@ SET_CHARGE_PREFERENCES_SCHEMA = vol.All(
                 vol.Coerce(int), vol.Range(min=10, max=100), _in_steps_of_5
             ),
             vol.Optional(ATTR_READY_BY): cv.time,
+            vol.Optional(ATTR_WAIT_FOR_PLAN, default=False): cv.boolean,
         }
     ),
     cv.has_at_least_one_key(ATTR_TARGET_CHARGE, ATTR_READY_BY),
 )
-REPLAN_SCHEMA = vol.Schema({vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string})
+REPLAN_SCHEMA = vol.Schema(
+    {
+        vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Optional(ATTR_WAIT_FOR_PLAN, default=False): cv.boolean,
+    }
+)
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -70,16 +79,21 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _set_charge_preferences(call: ServiceCall) -> ServiceResponse:
         coordinator = _coordinator_for(hass, call)
         ready_by = call.data.get(ATTR_READY_BY)
-        held = await coordinator.async_set_charge_preferences(
-            target_soc=call.data.get(ATTR_TARGET_CHARGE),
-            ready_by=ready_by.strftime("%H:%M") if ready_by else None,
-        )
-        # E.ON re-plans after a change; pick the new slots up
-        await coordinator.async_request_refresh()
-        return held
+
+        async def write() -> dict[str, Any]:
+            held = await coordinator.async_set_charge_preferences(
+                target_soc=call.data.get(ATTR_TARGET_CHARGE),
+                ready_by=ready_by.strftime("%H:%M") if ready_by else None,
+            )
+            # E.ON re-plans after a change; pick the new slots up
+            await coordinator.async_request_refresh()
+            return held
+
+        return await _with_plan(coordinator, call, write)
 
     async def _replan(call: ServiceCall) -> ServiceResponse:
-        return await _coordinator_for(hass, call).async_replan()
+        coordinator = _coordinator_for(hass, call)
+        return await _with_plan(coordinator, call, coordinator.async_replan)
 
     hass.services.async_register(
         DOMAIN,
@@ -96,6 +110,26 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         supports_response=SupportsResponse.OPTIONAL,
     )
     return True
+
+
+async def _with_plan(
+    coordinator: EonNextEVCoordinator,
+    call: ServiceCall,
+    write: Callable[[], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Make the write; with wait_for_plan, also wait for E.ON's new plan.
+
+    The plan is read before the write so a change E.ON makes straight away
+    still counts. The wait happens after the write has released its lock, so
+    the entities can be changed meanwhile.
+    """
+    if not call.data[ATTR_WAIT_FOR_PLAN]:
+        return await write()
+    before = await coordinator.async_planned_dispatches()
+    result = await write()
+    plan = await coordinator.async_wait_for_new_plan(before)
+    await coordinator.async_request_refresh()
+    return {**result, "plan": plan}
 
 
 def _coordinator_for(hass: HomeAssistant, call: ServiceCall) -> EonNextEVCoordinator:
