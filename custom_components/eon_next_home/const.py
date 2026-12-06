@@ -123,6 +123,9 @@ WEEKEND = ("SATURDAY", "SUNDAY")
 # ── Energy (meter readings and tariffs) ────────────────────────────────────────
 # Tariffs change rarely; unitRates on a half-hourly tariff covers today and tomorrow.
 TARIFF_SCAN_INTERVAL = 60  # minutes
+# Raise a repair this long before a fixed-term tariff ends, unless E.ON already
+# holds a follow-on agreement for that fuel
+TARIFF_ENDING_WARNING_DAYS = 42
 # Meter readings arrive as a daily batch 1-2 days late, so once a day is enough
 # (each HA start also runs an import).
 CONSUMPTION_SCAN_INTERVAL = 24 * 60  # minutes
@@ -180,6 +183,15 @@ query GetTariffs($accountNumber: String!) {{
       validFrom
       validTo
       tariff {{ {_TARIFF_FIELDS} unitRate }}
+    }}
+    allElectricityAgreements: electricityAgreements {{
+      validFrom
+      isRevoked
+      tariff {{ ... on TariffType {{ isExport }} }}
+    }}
+    allGasAgreements: gasAgreements {{
+      validFrom
+      isRevoked
     }}
   }}
 }}
@@ -286,3 +298,4 @@ SMART_CONTROL_READY_STATES = frozenset(
 VEHICLE_LINK_BROKEN_STATES = frozenset({"AUTHENTICATION_FAILED", "LOST_CONNECTION"})
 
 ISSUE_VEHICLE_LINK = "vehicle_link_problem"
+ISSUE_TARIFF_ENDING = "tariff_ending"

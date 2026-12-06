@@ -189,6 +189,7 @@ async def async_setup_entry(
         entities += [
             EonNextRateSensor(data.tariffs, fuel),
             EonNextStandingChargeSensor(data.tariffs, fuel),
+            EonNextTariffEndsSensor(data.tariffs, fuel),
             EonNextDataUpToSensor(data.consumption, fuel),
         ]
     electricity = (data.tariffs.data or {}).get("electricity")
@@ -304,6 +305,37 @@ class EonNextStandingChargeSensor(EonNextTariffEntity, SensorEntity):
     def native_value(self) -> float | None:
         """Return the standing charge."""
         return self.tariff.standing_charge if self.tariff else None
+
+
+class EonNextTariffEndsSensor(EonNextTariffEntity, SensorEntity):
+    """When the fuel's tariff agreement ends (unknown for an open-ended tariff).
+
+    Attribute renewed: E.ON already holds a follow-on agreement.
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:calendar-end"
+
+    def __init__(self, coordinator: EonNextTariffCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "tariff_ends")
+        self._attr_name = f"{fuel.capitalize()} Tariff Ends"
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return when the agreement ends."""
+        return self.tariff.ends if self.tariff else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The tariff's name, its last day, and whether a follow-on agreement exists."""
+        tariff = self.tariff
+        last_day = tariff.last_day if tariff else None
+        return {
+            "tariff": tariff.display_name if tariff else None,
+            "last_day": last_day.isoformat() if last_day else None,
+            "renewed": tariff.renewed if tariff else None,
+        }
 
 
 class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], SensorEntity):

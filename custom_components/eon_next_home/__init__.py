@@ -22,12 +22,18 @@ from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_READY_BY,
     ATTR_TARGET_CHARGE,
+    CONF_ACCOUNT_NUMBER,
     DOMAIN,
     SERVICE_REPLAN,
     SERVICE_SET_CHARGE_PREFERENCES,
 )
 from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
-from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
+from .energy import (
+    EonNextConsumptionCoordinator,
+    EonNextData,
+    EonNextTariffCoordinator,
+    tariff_ending_issue_id,
+)
 from .history import EonNextChargingHistoryCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -199,8 +205,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Clear this entry's repair issue when the integration is removed."""
+    """Clear this entry's repair issues when the integration is removed."""
     ir.async_delete_issue(hass, DOMAIN, vehicle_link_issue_id(entry.entry_id))
+    account = entry.data.get(CONF_ACCOUNT_NUMBER)
+    if account:
+        for fuel in ("electricity", "gas"):
+            ir.async_delete_issue(hass, DOMAIN, tariff_ending_issue_id(account, fuel))
 
 
 @callback

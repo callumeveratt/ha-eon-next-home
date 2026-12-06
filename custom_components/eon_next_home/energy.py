@@ -11,7 +11,7 @@ import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -29,6 +29,7 @@ from homeassistant.components.recorder.statistics import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -42,6 +43,7 @@ from .const import (
     CONSUMPTION_SCAN_INTERVAL,
     DOMAIN,
     GATEWAY_TIMEOUT_STATUSES,
+    ISSUE_TARIFF_ENDING,
     MEASUREMENT_FILTERS,
     MEASUREMENTS_CHUNK_DAYS,
     MEASUREMENTS_MIN_SPLIT_HOURS,
@@ -50,6 +52,7 @@ from .const import (
     QUERY_MEASUREMENTS,
     QUERY_TARIFFS,
     STATISTICS_VERSION,
+    TARIFF_ENDING_WARNING_DAYS,
     TARIFF_SCAN_INTERVAL,
 )
 from .coordinator import EonNextEVCoordinator
@@ -98,6 +101,19 @@ class FuelTariff:
     standing_charge: float | None  # GBP/day, VAT included
     unit_rate: float | None = None  # GBP/kWh, for single-rate tariffs
     windows: list[RateWindow] = field(default_factory=list)  # time-of-use tariffs
+    ends: datetime | None = None  # when the agreement ends; None if open-ended
+    renewed: bool = False  # E.ON holds a later agreement for this fuel
+
+    @property
+    def last_day(self) -> date | None:
+        """The last day the agreement covers, in Home Assistant's time zone.
+
+        Agreements end at midnight, so that's the day before `ends`.
+        """
+        if self.ends is None:
+            return None
+        ends = dt_util.as_local(self.ends)
+        return ends.date() - timedelta(days=1) if ends.time() == time.min else ends.date()
 
     @property
     def is_time_of_use(self) -> bool:
@@ -131,18 +147,23 @@ def _pence_to_pounds(value: Any) -> float | None:
     return None if value is None else round(float(value) / 100, 7)
 
 
-def _parse_tariff(fuel: str, agreements: list[dict[str, Any]]) -> FuelTariff | None:
-    """Pick the active import agreement and convert it to a FuelTariff."""
-    tariff = next(
-        (
-            a["tariff"]
-            for a in agreements
-            if a.get("tariff") and not a["tariff"].get("isExport")
-        ),
+def _parse_tariff(
+    fuel: str,
+    agreements: list[dict[str, Any]],
+    all_agreements: list[dict[str, Any]] | None = None,
+) -> FuelTariff | None:
+    """Pick the active import agreement and convert it to a FuelTariff.
+
+    all_agreements (past, active and future) is only used to tell whether a
+    follow-on agreement already exists for when the active one ends.
+    """
+    agreement = next(
+        (a for a in agreements if a.get("tariff") and not a["tariff"].get("isExport")),
         None,
     )
-    if tariff is None:
+    if agreement is None:
         return None
+    tariff = agreement["tariff"]
 
     tariff_type = tariff.get("__typename", "GasTariffType" if fuel == "gas" else "")
     parsed = FuelTariff(
@@ -160,6 +181,11 @@ def _parse_tariff(fuel: str, agreements: list[dict[str, Any]]) -> FuelTariff | N
         if start and end and rate.get("value") is not None:
             parsed.windows.append(RateWindow(start, end, _pence_to_pounds(rate["value"])))
     parsed.windows.sort(key=lambda w: w.start)
+    parsed.ends = dt_util.parse_datetime(agreement.get("validTo") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    if parsed.ends:
+        parsed.renewed = any(
+            _starts_by(a, parsed.ends) for a in all_agreements or []
+        )
 
     if parsed.unit_rate is None and not parsed.windows:
         # Day/night and other multi-register tariffs don't say when each rate applies
@@ -170,6 +196,19 @@ def _parse_tariff(fuel: str, agreements: list[dict[str, Any]]) -> FuelTariff | N
             tariff_type,
         )
     return parsed
+
+
+def _starts_by(agreement: dict[str, Any], ends: datetime) -> bool:
+    """Whether this is an import agreement that starts once `ends` has come."""
+    if agreement.get("isRevoked") or (agreement.get("tariff") or {}).get("isExport"):
+        return False
+    start = dt_util.parse_datetime(agreement.get("validFrom") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    return start is not None and start >= ends
+
+
+def tariff_ending_issue_id(account_number: str, fuel: str) -> str:
+    """The repair issue raised when this account's tariff for `fuel` is ending."""
+    return f"{ISSUE_TARIFF_ENDING}_{account_number}_{fuel}"
 
 
 class EonNextTariffCoordinator(DataUpdateCoordinator[dict[str, FuelTariff | None]]):
@@ -208,12 +247,52 @@ class EonNextTariffCoordinator(DataUpdateCoordinator[dict[str, FuelTariff | None
         self.property_ids = [
             p["id"] for p in account.get("properties") or [] if p.get("id")
         ]
-        return {
+        tariffs = {
             "electricity": _parse_tariff(
-                "electricity", account.get("electricityAgreements") or []
+                "electricity",
+                account.get("electricityAgreements") or [],
+                account.get("allElectricityAgreements") or [],
             ),
-            "gas": _parse_tariff("gas", account.get("gasAgreements") or []),
+            "gas": _parse_tariff(
+                "gas",
+                account.get("gasAgreements") or [],
+                account.get("allGasAgreements") or [],
+            ),
         }
+        for fuel, tariff in tariffs.items():
+            self._update_ending_issue(fuel, tariff)
+        return tariffs
+
+    def _update_ending_issue(self, fuel: str, tariff: FuelTariff | None) -> None:
+        """Raise a repair in the weeks before a tariff ends with nothing to follow it.
+
+        Cleared once a follow-on agreement appears, the end date moves out of
+        the window, or the tariff has ended.
+        """
+        issue_id = tariff_ending_issue_id(self.account_number, fuel)
+        now = dt_util.utcnow()
+        if (
+            tariff
+            and tariff.ends
+            and not tariff.renewed
+            and now < tariff.ends <= now + timedelta(days=TARIFF_ENDING_WARNING_DAYS)
+        ):
+            last_day = tariff.last_day
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_TARIFF_ENDING,
+                translation_placeholders={
+                    "fuel": fuel,
+                    "tariff": tariff.display_name or "your tariff",
+                    "last_day": f"{last_day.day} {last_day:%B %Y}",
+                },
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
 
 # ── Meter readings → long-term statistics ──────────────────────────────────────

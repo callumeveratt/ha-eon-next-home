@@ -61,6 +61,10 @@
     }
   },
   "issues": {
+    "tariff_ending": {
+      "title": "Your E.ON Next {fuel} tariff is ending",
+      "description": "Your {fuel} tariff, {tariff}, runs until {last_day}, and E.ON Next doesn't show a tariff to follow it yet.\n\nChoose your next tariff in the E.ON Next app or at eonnext.com before then. This message clears by itself once E.ON Next shows it."
+    },
     "vehicle_link_problem": {
       "title": "E.ON Next can't smart-charge {vehicle}",
       "description": "E.ON Next reports a problem with its link to {vehicle}: {details}.\n\nUntil it is fixed E.ON won't plan any smart charging. Open the E.ON Next Home app and reconnect the vehicle (you may need to sign in to the car maker's account again). This message clears by itself once E.ON reports the link is working."
