@@ -182,6 +182,10 @@ An account has **one** live API key. If you already use one elsewhere (e.g. Pred
 
 After updating, Home Assistant will show a **Re-authenticate** card for E.ON Next Home under **Settings → Devices & Services**. Enter your API key there. Your entities and history are kept, and the old saved email and password are removed.
 
+### Device name
+
+The integration's device is called **E.ON Next**, so its entities are named e.g. "E.ON Next Target Charge" and keep their names if you link E.ON to another car. Installs set up before this change keep the device named after the car, as before, so nothing you have is renamed. You can rename the device yourself in **Settings → Devices & Services** either way.
+
 ---
 
 ## Requirements

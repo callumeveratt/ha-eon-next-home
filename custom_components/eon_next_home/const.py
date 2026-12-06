@@ -11,6 +11,12 @@ CONF_TOKEN = "token"
 CONF_TOKEN_EXPIRY = "token_expiry"  # Unix timestamp
 CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
+# Set on entries made before 1.6 (by the minor-version migration): the device
+# keeps taking its name from the car E.ON is linked to, as it always did, so
+# nothing is renamed. New entries name the device DEVICE_NAME instead, which
+# doesn't change when E.ON is linked to another car
+CONF_NAME_DEVICE_AFTER_VEHICLE = "name_device_after_vehicle"
+DEVICE_NAME = "E.ON Next"
 CONF_STATISTICS_VERSION = "statistics_version"
 # Per fuel, how far a full re-import has got, so a failed one resumes there
 CONF_BACKFILL_PROGRESS = "backfill_progress"
