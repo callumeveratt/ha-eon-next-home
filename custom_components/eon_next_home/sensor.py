@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import pairwise
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -20,13 +21,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN
+from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES, DOMAIN
 from .coordinator import EonNextEVCoordinator, _ev_device
 from .energy import (
     CURRENCY,
     EonNextConsumptionCoordinator,
     EonNextData,
     EonNextTariffCoordinator,
+    FuelTariff,
 )
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
@@ -195,6 +197,8 @@ async def async_setup_entry(
     if electricity and electricity.off_peak_rate is not None:
         # Only with a cheaper rate to fall back on, like Electricity Cheap Rate
         entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
+    if electricity and data.ev.has_ev:
+        entities.append(EonNextPlannedCostSensor(data.tariffs, data.ev))
     async_add_entities(entities)
 
 
@@ -446,3 +450,93 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Why the rate is what it is: "off_peak", "smart_charge_slot" or None."""
         return {"reason": self.cheap_reason()}
+
+
+class EonNextPlannedCostSensor(EonNextCheapRateEntity, SensorEntity):
+    """What E.ON's planned charging will cost, at the rates it will be billed at.
+
+    Smart-charging slots are priced at the off-peak rate, which E.ON bills on
+    Next Drive Smart while one runs (as Electricity Effective Rate does); other
+    slots (boost, test) at the rate in force while they run. Only the car's
+    charge is priced, not the rest of the home. Unknown if any slot can't be
+    priced, rather than a total that leaves it out.
+    """
+
+    _attr_icon = "mdi:cash-clock"
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = CURRENCY
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, ev, "smart_charge_planned_cost")
+        self._attr_name = "Smart Charge Planned Cost"
+        # With the other Smart Charge sensors, on the car's device
+        self._attr_device_info = ev.device_info
+
+    @property
+    def available(self) -> bool:
+        """Unavailable while either the tariff or the plan can't be read."""
+        return super().available and self._ev.last_update_success
+
+    def _slots(self) -> list[dict[str, Any]] | None:
+        tariff = self.tariff
+        if not tariff or self._ev.data is None:
+            return None
+        return [_priced(tariff, d) for d in _dispatches(self._ev.data)]
+
+    @property
+    def native_value(self) -> float | None:
+        """The planned slots' total cost; 0 with nothing planned."""
+        slots = self._slots()
+        if slots is None or any(s["cost"] is None for s in slots):
+            return None
+        return round(sum(s["cost"] for s in slots), 2)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Each slot with the rate it's priced at and its cost."""
+        return {"slots": self._slots() or []}
+
+
+def _priced(tariff: FuelTariff, dispatch: dict[str, Any]) -> dict[str, Any]:
+    """One planned slot with its rate (GBP/kWh) and cost (GBP), None if unknown."""
+    source = (dispatch.get("meta") or {}).get("source")
+    start = dt_util.parse_datetime(dispatch.get("start") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    end = dt_util.parse_datetime(dispatch.get("end") or "")  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    kwh = _slot_kwh(dispatch.get("delta"))
+    rate = None
+    if start and end and start.tzinfo and end.tzinfo:
+        if source == DISPATCH_TYPE_SOURCES["SMART"] and tariff.off_peak_rate is not None:
+            rate = tariff.off_peak_rate
+        else:
+            rate = _average_rate(tariff, start, end)
+    return {
+        "start": dispatch.get("start"),
+        "end": dispatch.get("end"),
+        "energy_kwh": kwh,
+        "source": source,
+        "rate": rate,
+        "cost": round(kwh * rate, 2) if kwh is not None and rate is not None else None,
+    }
+
+
+def _average_rate(tariff: FuelTariff, start: datetime, end: datetime) -> float | None:
+    """The rate from start to end, weighted by time if it changes part-way.
+
+    Assumes the car charges at a steady rate through the slot. None if the
+    rate isn't known for any part of it.
+    """
+    if end <= start:
+        return tariff.rate_at(start)
+    cuts = sorted(
+        {start, end, *(t for w in tariff.windows for t in (w.start, w.end) if start < t < end)}  # pragma: no mutate: start and end are in the set anyway
+    )
+    total = 0.0
+    for a, b in pairwise(cuts):
+        rate = tariff.rate_at(a)
+        if rate is None:
+            return None
+        total += rate * (b - a).total_seconds()
+    # Rates are kept to 7 places, like the tariff's own
+    return round(total / (end - start).total_seconds(), 7)

@@ -47,6 +47,7 @@ Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT includ
 | Smart Charge Window Start | Start time of the next planned charging window. Attributes `slots` (every planned slot: `start`, `end`, `energy_kwh`, `source`) and `slot_count` | — |
 | Smart Charge Window End | End time of the last planned charging window | — |
 | Smart Charge Energy | Total kWh planned for the upcoming session | — |
+| Smart Charge Planned Cost | What the planned charging will cost (GBP, inc. VAT): smart-charging slots at the off-peak rate, boost and other slots at the rate while they run (weighted by time if the rate changes part-way). Only the car's charge, not the rest of the home. Unknown if a slot can't be priced. Attribute `slots` (each with `rate` and `cost`). Created when you have a car and an electricity tariff with E.ON Next | — |
 | Battery Capacity | Vehicle battery size (kWh) | Diagnostic |
 | Charger Max Power | Charger rated power (kW) | Diagnostic |
 | Last Charging Session | kWh added in the most recent finished charging session (E.ON lists a session once it ends; brief connections that added nothing are skipped). Attributes `start`, `end`, `soc_change`, `soc_final` and `recent_sessions` (the last 10, including any that added nothing). Updated every 30 minutes | — |
