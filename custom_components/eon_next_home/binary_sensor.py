@@ -18,7 +18,12 @@ from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
+from .const import (
+    ATTRIBUTION,
+    DOMAIN,
+    NO_PLAN_GRACE_MINUTES,
+    SMART_CONTROL_READY_STATES,
+)
 from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
 from .energy import EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
@@ -37,27 +42,36 @@ def _smart_control_ready(data: dict[str, Any]) -> bool | None:
     return state.upper() in SMART_CONTROL_READY_STATES
 
 
-def _ready_by_after(moment: datetime, data: dict[str, Any] | None) -> datetime | None:
-    """The first ready-by time after `moment`, in Home Assistant's time zone.
+def _schedule_after(
+    moment: datetime, data: dict[str, Any] | None
+) -> tuple[datetime, Any] | None:
+    """The first (ready-by time, target charge) after `moment`.
 
-    Each day of the week has its own ready-by time in E.ON's schedules, so the
-    days from `moment` onwards are tried in turn. None if E.ON holds no times.
+    The ready-by time is in Home Assistant's time zone. Each day of the week has
+    its own ready-by time and target in E.ON's schedules, so the days from
+    `moment` onwards are tried in turn. None if E.ON holds no times.
     """
-    by_day: dict[str, time] = {}
+    by_day: dict[str, tuple[time, Any]] = {}
     for s in (_ev_device(data).get("preferences") or {}).get("schedules") or []:
         parsed = dt_util.parse_time((s or {}).get("time") or "")  # pragma: no mutate: parse_time("") and ("XXXX") are both None
         if parsed and s.get("dayOfWeek"):
-            by_day[s["dayOfWeek"]] = parsed
+            by_day[s["dayOfWeek"]] = (parsed, s.get("max"))
     local = dt_util.as_local(moment)
     for offset in range(8):  # pragma: no mutate: 8 days already covers every weekday, including today's next week
         day = local.date() + timedelta(days=offset)
-        ready = by_day.get(day.strftime("%A").upper())
-        if ready is None:
+        found = by_day.get(day.strftime("%A").upper())
+        if found is None:
             continue
-        candidate = datetime.combine(day, ready, tzinfo=local.tzinfo)
+        candidate = datetime.combine(day, found[0], tzinfo=local.tzinfo)
         if candidate > moment:
-            return candidate
+            return candidate, found[1]
     return None
+
+
+def _ready_by_after(moment: datetime, data: dict[str, Any] | None) -> datetime | None:
+    """The first ready-by time after `moment` (see _schedule_after)."""
+    found = _schedule_after(moment, data)
+    return found[0] if found else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -117,6 +131,7 @@ async def async_setup_entry(
         ]
         entities.append(EonNextSlotActiveBinarySensor(data.ev))
         entities.append(EonNextPlanLateBinarySensor(data.ev))
+        entities.append(EonNextNoPlanBinarySensor(data.ev))
         entities.append(EonNextVehicleLinkProblemBinarySensor(data.ev))
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.off_peak_rate is not None:
@@ -328,6 +343,132 @@ class EonNextPlanLateBinarySensor(CoordinatorEntity[EonNextEVCoordinator], Binar
             "plan_end": plan_end.isoformat() if plan_end else None,
             "ready_by": deadline.isoformat() if deadline else None,
             "minutes_late": late,
+        }
+
+
+def _reading(value: Any) -> float | None:
+    """A Kraken DecimalReading's value ("65.00") as a number."""
+    try:
+        return float((value or {}).get("value"))
+    except (TypeError, ValueError):
+        return None
+
+
+class EonNextNoPlanBinarySensor(CoordinatorEntity[EonNextEVCoordinator], BinarySensorEntity):
+    """On when the car is plugged in and below its target, but E.ON hasn't planned.
+
+    E.ON reports SMART_CONTROL_CAPABLE for a car that is plugged in and ready
+    for smart charging with nothing scheduled. That is fine for a car that is
+    already at its target, so this only counts while the car's charge (as E.ON
+    last heard it) is below the target for the next ready-by time - capped at
+    the car's own charge limit, since E.ON can't charge past that - and only
+    once it has lasted NO_PLAN_GRACE_MINUTES, as E.ON takes a few minutes to
+    plan after the car is plugged in or the preferences change. Only a poll
+    made once the grace period is up can turn it on, so it never judges on
+    data from before E.ON had time to plan; when the grace period ends it asks
+    for that poll rather than waiting for the next scheduled one. Unknown when
+    E.ON doesn't report the car's charge or holds no target.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_name = "Smart Charge No Plan"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: EonNextEVCoordinator) -> None:
+        """Initialise the binary sensor."""
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.account_number}_no_plan"
+        self._attr_device_info = coordinator.device_info
+        self._since: datetime | None = None  # pragma: no mutate: None and "" are both falsy
+        # The last poll that still found the car waiting
+        self._confirmed: datetime | None = None  # pragma: no mutate: None and "" are both falsy
+        self._unsub_wake: CALLBACK_TYPE | None = None
+
+    def _check(self) -> dict[str, Any]:
+        """Whether the car is waiting for a plan, and what that's judged on."""
+        data = self.coordinator.data
+        status = _ev_device(data).get("status") or {}
+        soc = _reading(status.get("stateOfCharge"))
+        soc_at = (status.get("stateOfCharge") or {}).get("timestamp")
+        limit = (status.get("stateOfChargeLimit") or {}).get("upperSocLimit")
+        found = _schedule_after(dt_util.utcnow(), data)
+        target = found[1] if found else None
+        if target is not None and limit is not None:
+            target = min(target, limit)
+        if str(status.get("currentState") or "").upper() != "SMART_CONTROL_CAPABLE":  # pragma: no mutate: "" and "XXXX" are both not capable
+            waiting: bool | None = False
+        elif smart_slots(data, smart_only=False):  # pragma: no mutate: None and False are both falsy
+            waiting = False
+        elif soc is None or target is None:
+            waiting = None
+        else:
+            waiting = soc < target
+        return {"waiting": waiting, "soc": soc, "soc_at": soc_at, "target": target, "limit": limit}
+
+    def _track(self) -> None:
+        """Note when the wait began, and wake when the grace period is up."""
+        if self._unsub_wake:
+            self._unsub_wake()
+            self._unsub_wake = None
+        if not self._check()["waiting"]:
+            self._since = self._confirmed = None  # pragma: no mutate: None and "" are both falsy
+            return
+        now = dt_util.utcnow()
+        self._since = self._since or now
+        self._confirmed = now
+        due = self._since + timedelta(minutes=NO_PLAN_GRACE_MINUTES)
+        if due > now and self.hass:
+            self._unsub_wake = async_track_point_in_utc_time(self.hass, self._grace_over, due)
+
+    @callback
+    def _grace_over(self, _now: datetime) -> None:
+        """Grace period up: poll now, so the answer comes from fresh data."""
+        self._unsub_wake = None
+        self.hass.async_create_task(self.coordinator.async_request_refresh())
+
+    async def async_added_to_hass(self) -> None:
+        """Start watching."""
+        await super().async_added_to_hass()
+        self._track()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel a pending wake-up."""
+        if self._unsub_wake:
+            self._unsub_wake()
+            self._unsub_wake = None
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._track()
+        super()._handle_coordinator_update()
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True once the car has waited the grace period for a plan."""
+        if not self.coordinator.data:
+            return None
+        waiting = self._check()["waiting"]
+        if not waiting:
+            return waiting
+        # Only a poll made once the grace period was up counts
+        return (
+            self._since is not None
+            and self._confirmed is not None
+            and self._confirmed >= self._since + timedelta(minutes=NO_PLAN_GRACE_MINUTES)
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The car's charge, the target it's measured against, and since when it's waited."""
+        check = self._check()
+        return {
+            "state_of_charge": check["soc"],
+            "state_of_charge_at": check["soc_at"],
+            "target_charge": check["target"],
+            "car_charge_limit": check["limit"],
+            "waiting_since": self._since.isoformat() if self._since else None,
         }
 
 

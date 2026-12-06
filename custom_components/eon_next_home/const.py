@@ -26,6 +26,10 @@ MIN_SCAN_INTERVAL = 2       # hard floor — below this risks rate-limiting
 CONF_ADAPTIVE_POLLING = "adaptive_polling"
 ADAPTIVE_BUSY_MINUTES = 15   # how long the faster polling lasts after a change
 
+# Smart Charge No Plan: how long a plugged-in car below its target may go
+# without a plan before it counts (E.ON usually plans within a few minutes)
+NO_PLAN_GRACE_MINUTES = 15
+
 # ── GraphQL ────────────────────────────────────────────────────────────────────
 # E.ON Next moved customer sign-in to Auth0 in Oct 2026 and removed email/password
 # from obtainKrakenToken, so we authenticate with the account's live API key.
@@ -58,7 +62,11 @@ _EV_DEVICE_FIELDS = """
     id
     name
     deviceType
-    status { current currentState isSuspended }
+    status {
+      current currentState isSuspended
+      ... on SmartFlexVehicleStatus { stateOfCharge { value timestamp } stateOfChargeLimit { upperSocLimit } }
+      ... on SmartFlexChargePointStatus { stateOfCharge { value timestamp } stateOfChargeLimit { upperSocLimit } }
+    }
     preferences { schedules { dayOfWeek time max } }
     alerts { message publishedAt }
     reAuthenticationState { isEligible }

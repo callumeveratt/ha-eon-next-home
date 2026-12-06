@@ -90,4 +90,6 @@ def test_state_sensor_reports_suspension() -> None:
 
 
 def test_the_devices_query_asks_for_the_state() -> None:
-    assert "status { current currentState isSuspended }" in QUERY_EV_DATA
+    assert "current currentState isSuspended" in QUERY_EV_DATA
+    # ...and the car's charge level and its own charge limit (Smart Charge No Plan)
+    assert "... on SmartFlexVehicleStatus { stateOfCharge { value timestamp } stateOfChargeLimit { upperSocLimit } }" in QUERY_EV_DATA
