@@ -1443,7 +1443,7 @@ async def test_setup_registers_the_coordinators_for_the_platforms(
     assert data.ev.hass is hass
     assert data.tariffs.account_number == ACCOUNT
     assert data.consumption.account_number == ACCOUNT
-    assert hass.states.get("sensor.e_on_next_energy_electricity_current_rate") is not None
+    assert hass.states.get("sensor.e_on_next_electricity_meter_current_rate") is not None
     # The statistics import is a named background task, and a do-nothing listener keeps
     # its coordinator polling even when no entity listens
     assert f"{DOMAIN}_consumption_import" in [c.args[3] for c in background.call_args_list if len(c.args) > 3]

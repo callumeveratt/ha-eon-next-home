@@ -22,6 +22,7 @@ from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
 from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
 from .energy import EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
+from .meter_info import EonNextMeterEntity, EonNextMeterInfoCoordinator, meter_fuels
 
 
 def _smart_control_ready(data: dict[str, Any]) -> bool | None:
@@ -124,6 +125,10 @@ async def async_setup_entry(
         # with a single rate would leave both unknown for good
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
         entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
+    if data.meter_info is not None and "electricity" in meter_fuels(
+        data.meter_info, data.consumption.fuels
+    ):
+        entities.append(EonNextConsumerAccessDeviceBinarySensor(data.meter_info))
     async_add_entities(entities)
 
 
@@ -339,7 +344,7 @@ class EonNextOffPeakBinarySensor(EonNextTariffEntity, BinarySensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator) -> None:
         """Initialise the binary sensor."""
         super().__init__(coordinator, "electricity", "off_peak")
-        self._attr_name = "Electricity Off-Peak"
+        self._attr_name = "Off-Peak"
 
     @property
     def is_on(self) -> bool | None:
@@ -363,7 +368,7 @@ class EonNextCheapRateBinarySensor(EonNextCheapRateEntity, BinarySensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
         """Initialise the binary sensor."""
         super().__init__(coordinator, ev, "cheap_rate")
-        self._attr_name = "Electricity Cheap Rate"
+        self._attr_name = "Cheap Rate"
 
     @property
     def is_on(self) -> bool | None:
@@ -377,3 +382,33 @@ class EonNextCheapRateBinarySensor(EonNextCheapRateEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Why it's cheap: "off_peak", "smart_charge_slot" or None."""
         return {"reason": self.cheap_reason()}
+
+
+class EonNextConsumerAccessDeviceBinarySensor(EonNextMeterEntity, BinarySensorEntity):
+    """On when a consumer access device (CAD) is paired with the smart meter.
+
+    A CAD (e.g. a Glow or Hildebrand display, or E.ON's own) is the only way to
+    get live readings; E.ON Next's API itself is 1 to 2 days behind.
+    """
+
+    _attr_icon = "mdi:access-point"
+    _attr_name = "Consumer Access Device"
+
+    def __init__(self, coordinator: EonNextMeterInfoCoordinator) -> None:
+        """Initialise the binary sensor on the electricity meter."""
+        super().__init__(coordinator, "electricity", "consumer_access_device")
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True if a CAD is on the meter's home area network."""
+        if not self.coordinator.data:
+            return None
+        return self.coordinator.data.consumer_access_device is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """The paired device's make and model."""
+        cad = self.coordinator.data.consumer_access_device if self.coordinator.data else None
+        if cad is None:
+            return None
+        return {"manufacturer": cad.manufacturer, "model": cad.model}

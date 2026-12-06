@@ -25,7 +25,7 @@ class EonNextTariffEntity(CoordinatorEntity[EonNextTariffCoordinator]):
         super().__init__(coordinator)
         self.fuel = fuel
         self._attr_unique_id = f"{coordinator.account_number}_{fuel}_{key}"
-        self._attr_device_info = coordinator.device_info
+        self._attr_device_info = coordinator.meter_device_info(fuel)
         self._unsub_boundary: CALLBACK_TYPE | None = None
 
     @property

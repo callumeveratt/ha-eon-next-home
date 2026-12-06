@@ -22,6 +22,7 @@ from custom_components.eon_next_home.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.eon_next_home.energy import EonNextData, FuelTariff, RateWindow
+from custom_components.eon_next_home.meter_info import parse_meter_info
 
 R = "**REDACTED**"
 UTC = datetime.fromisoformat("2026-12-05T00:00:00+00:00").tzinfo
@@ -67,6 +68,31 @@ def entry(hass):
     return entry
 
 
+METER_INFO = {
+    "account": {
+        "properties": [
+            {
+                "electricityMeterPoints": [
+                    {
+                        "mpan": "1200000000001",
+                        "meters": [
+                            {
+                                "serialNumber": "21E0000001",
+                                "meterType": "S2A",
+                                "smartDevices": [
+                                    {"type": "ESME", "status": "COMMISSIONED", "manufacturer": "1063 - Landis and Gyr", "model": "00010001", "firmwareVersion": "10203040"}
+                                ],
+                            }
+                        ],
+                    }
+                ]
+            }
+        ]
+    },
+    "smartMeterDataPreferences": {"readingFrequency": "HALF_HOURLY"},
+}
+
+
 def _load(hass, entry, history=True):
     tariff = FuelTariff(
         fuel="electricity",
@@ -82,6 +108,7 @@ def _load(hass, entry, history=True):
         tariffs=_coordinator({"electricity": tariff, "gas": None}, interval=timedelta(hours=1)),
         consumption=_coordinator({"electricity": datetime(2026, 12, 4, 23, 30, tzinfo=UTC)}, ok=False, exception=TimeoutError("gateway"), interval=None),
         history=_coordinator({"sessions": [{"energyAdded": 14.8, "accountNumber": "A-E923A55B"}]}) if history else None,
+        meter_info=_coordinator(parse_meter_info(METER_INFO), interval=timedelta(days=1)),
     )
 
 
@@ -169,4 +196,18 @@ async def test_identifiers_in_an_error_message_are_removed(hass, entry) -> None:
     assert result["ev"]["last_exception"] == f"RuntimeError('No account {R}; device {R}; token {R}')"
     text = json.dumps(result, cls=JSONEncoder)
     for secret in ("sk_live_secret", "jwt-secret", "A-E923A55B", "0000000134a6"):
+        assert secret not in text
+
+
+async def test_meter_details_without_meter_identifiers(hass, entry) -> None:
+    _load(hass, entry)
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    meter = result["meter_info"]["data"]["meters"]["electricity"]
+    assert (meter["mpxn"], meter["serial_number"]) == (R, R)
+    assert meter["smets"] == "SMETS2"
+    assert meter["device"]["firmware"] == "10203040"
+    assert result["meter_info"]["data"]["reading_frequency"] == "HALF_HOURLY"
+    text = json.dumps(result, cls=JSONEncoder)
+    for secret in ("1200000000001", "21E0000001"):
         assert secret not in text

@@ -15,6 +15,8 @@ from homeassistant.core import (
 )
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
 
@@ -27,8 +29,14 @@ from .const import (
     SERVICE_SET_CHARGE_PREFERENCES,
 )
 from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
-from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
+from .energy import (
+    EonNextConsumptionCoordinator,
+    EonNextData,
+    EonNextTariffCoordinator,
+    legacy_energy_identifier,
+)
 from .history import EonNextChargingHistoryCoordinator
+from .meter_info import EonNextMeterInfoCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -170,11 +178,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, history.async_refresh(), f"{DOMAIN}_charging_history"
         )
 
+    # Meter details only describe the meter devices, so a failure doesn't stop
+    # setup. It is awaited so the devices start with their make and model.
+    meter_info = EonNextMeterInfoCoordinator(hass, entry, coordinator, tariffs)
+    await meter_info.async_refresh()
+    # The daily refresh keeps the meter devices current, so it runs even when
+    # no entity listens to it
+    entry.async_on_unload(meter_info.async_add_listener(_noop))
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
-        ev=coordinator, tariffs=tariffs, consumption=consumption, history=history
+        ev=coordinator,
+        tariffs=tariffs,
+        consumption=consumption,
+        history=history,
+        meter_info=meter_info,
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _remove_legacy_energy_device(hass, entry, coordinator.account_number)
 
     # Reload the entry whenever the user saves new options (e.g. scan interval).
     # Update listeners also fire when entry data changes, such as every token
@@ -201,6 +222,40 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Clear this entry's repair issue when the integration is removed."""
     ir.async_delete_issue(hass, DOMAIN, vehicle_link_issue_id(entry.entry_id))
+
+
+@callback
+def _remove_legacy_energy_device(
+    hass: HomeAssistant, entry: ConfigEntry, account_number: str
+) -> None:
+    """Remove the single energy device older versions used.
+
+    Its entities now belong to the electricity and gas meter devices: they move
+    across when the platforms add them, keeping their entity ids and history.
+    Runs after the platforms are set up, so anything of ours still on the device
+    is no longer created by this version and is removed with it.
+    """
+    devices = dr.async_get(hass)
+    identifier = legacy_energy_identifier(account_number)
+    device = next(
+        (
+            d
+            for d in dr.async_entries_for_config_entry(devices, entry.entry_id)
+            if identifier in d.identifiers
+        ),
+        None,
+    )
+    if device is None:
+        return
+    entities = er.async_get(hass)
+    leftovers = er.async_entries_for_device(entities, device.id, include_disabled_entities=True)
+    if any(e.platform != DOMAIN for e in leftovers):
+        # Another integration's entity is attached; leave the device alone
+        return
+    for entity in leftovers:
+        entities.async_remove(entity.entity_id)
+    # Also clears any device still linked to it through via_device_id
+    devices.async_remove_device(device.id)
 
 
 @callback

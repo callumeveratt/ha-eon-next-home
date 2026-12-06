@@ -30,6 +30,7 @@ from .energy import (
 )
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
 from .history import EonNextChargingHistoryCoordinator
+from .meter_info import EonNextMeterEntity, EonNextMeterInfoCoordinator, meter_fuels
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -193,8 +194,17 @@ async def async_setup_entry(
         ]
     electricity = (data.tariffs.data or {}).get("electricity")
     if electricity and electricity.off_peak_rate is not None:
-        # Only with a cheaper rate to fall back on, like Electricity Cheap Rate
+        # Only with a cheaper rate to fall back on, like Cheap Rate
         entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
+    if data.meter_info is not None:
+        fuels = meter_fuels(data.meter_info, data.consumption.fuels)
+        for fuel in fuels:
+            entities += [
+                EonNextMeterStatusSensor(data.meter_info, fuel),
+                EonNextMeterPointSensor(data.meter_info, fuel),
+            ]
+        if "electricity" in fuels:
+            entities.append(EonNextReadingFrequencySensor(data.meter_info))
     async_add_entities(entities)
 
 
@@ -252,7 +262,7 @@ class EonNextRateSensor(EonNextTariffEntity, SensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, fuel: str) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, fuel, "current_rate")
-        self._attr_name = f"{fuel.capitalize()} Current Rate"
+        self._attr_name = "Current Rate"
 
     @property
     def native_value(self) -> float | None:
@@ -298,7 +308,7 @@ class EonNextStandingChargeSensor(EonNextTariffEntity, SensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, fuel: str) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, fuel, "standing_charge")
-        self._attr_name = f"{fuel.capitalize()} Standing Charge"
+        self._attr_name = "Standing Charge"
 
     @property
     def native_value(self) -> float | None:
@@ -319,9 +329,9 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
         """Initialise the sensor."""
         super().__init__(coordinator)
         self.fuel = fuel
-        self._attr_name = f"{fuel.capitalize()} Readings Up To"
+        self._attr_name = "Readings Up To"
         self._attr_unique_id = f"{coordinator.account_number}_{fuel}_readings_up_to"
-        self._attr_device_info = coordinator.device_info
+        self._attr_device_info = coordinator.meter_device_info(fuel)
         if fuel == "gas":
             self._attr_icon = "mdi:meter-gas"
 
@@ -329,6 +339,82 @@ class EonNextDataUpToSensor(CoordinatorEntity[EonNextConsumptionCoordinator], Se
     def native_value(self) -> datetime | None:
         """Return when the latest reading ends."""
         return (self.coordinator.data or {}).get(self.fuel)
+
+
+class EonNextMeterStatusSensor(EonNextMeterEntity, SensorEntity):
+    """The smart meter's commissioning status, e.g. commissioned."""
+
+    _attr_name = "Status"
+
+    def __init__(self, coordinator: EonNextMeterInfoCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "status")
+        self._attr_icon = "mdi:meter-gas" if fuel == "gas" else "mdi:meter-electric"
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the status, lower-cased, or None for a meter that isn't smart."""
+        device = self.meter.device if self.meter else None
+        return device.status.lower() if device and device.status else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Payment mode and, on the electricity meter, the home area network's devices."""
+        meter = self.meter
+        if meter is None:
+            return None
+        attrs: dict[str, Any] = {
+            "smets_version": meter.smets,
+            "payment_mode": meter.payment_mode.lower() if meter.payment_mode else None,
+        }
+        if self.fuel == "electricity" and self.coordinator.data:
+            attrs["network_devices"] = [
+                {
+                    "type": d.type,
+                    "status": d.status.lower() if d.status else None,
+                    "manufacturer": d.manufacturer,
+                    "model": d.model,
+                    "firmware": d.firmware,
+                }
+                for d in self.coordinator.data.network
+            ]
+        return attrs
+
+
+class EonNextMeterPointSensor(EonNextMeterEntity, SensorEntity):
+    """The MPAN or MPRN, which identifies the supply."""
+
+    _attr_icon = "mdi:identifier"
+
+    def __init__(self, coordinator: EonNextMeterInfoCoordinator, fuel: str) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, fuel, "point")
+        self._attr_name = "MPRN" if fuel == "gas" else "MPAN"
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the meter point number."""
+        return self.meter.mpxn if self.meter else None
+
+
+class EonNextReadingFrequencySensor(EonNextMeterEntity, SensorEntity):
+    """How often E.ON Next collects smart meter data, e.g. half_hourly.
+
+    An account setting, shown on the electricity meter.
+    """
+
+    _attr_icon = "mdi:timer-cog-outline"
+    _attr_name = "Data Frequency"
+
+    def __init__(self, coordinator: EonNextMeterInfoCoordinator) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, "electricity", "data_frequency")
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the frequency, lower-cased."""
+        frequency = self.coordinator.data.reading_frequency if self.coordinator.data else None
+        return frequency.lower() if frequency else None
 
 
 class _EonNextHistorySensor(CoordinatorEntity[EonNextChargingHistoryCoordinator], SensorEntity):
@@ -430,7 +516,7 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     def __init__(self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator) -> None:
         """Initialise the sensor."""
         super().__init__(coordinator, ev, "effective_rate")
-        self._attr_name = "Electricity Effective Rate"
+        self._attr_name = "Effective Rate"
 
     @property
     def native_value(self) -> float | None:
