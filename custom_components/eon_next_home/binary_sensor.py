@@ -13,14 +13,15 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import ATTRIBUTION, DOMAIN, SMART_CONTROL_READY_STATES
+from .const import ATTRIBUTION, DOMAIN, READINGS_STALE_HOURS, SMART_CONTROL_READY_STATES
 from .coordinator import EonNextEVCoordinator, _ev_device, vehicle_link_problem
-from .energy import EonNextData, EonNextTariffCoordinator
+from .energy import EonNextConsumptionCoordinator, EonNextData, EonNextTariffCoordinator
 from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
 
 
@@ -124,6 +125,7 @@ async def async_setup_entry(
         # with a single rate would leave both unknown for good
         entities.append(EonNextOffPeakBinarySensor(data.tariffs))
         entities.append(EonNextCheapRateBinarySensor(data.tariffs, data.ev))
+    entities += [EonNextReadingsStaleBinarySensor(data.consumption, fuel) for fuel in data.consumption.fuels]
     async_add_entities(entities)
 
 
@@ -377,3 +379,100 @@ class EonNextCheapRateBinarySensor(EonNextCheapRateEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Why it's cheap: "off_peak", "smart_charge_slot" or None."""
         return {"reason": self.cheap_reason()}
+
+
+class EonNextReadingsStaleBinarySensor(
+    CoordinatorEntity[EonNextConsumptionCoordinator], BinarySensorEntity
+):
+    """On when E.ON Next's latest reading for a fuel is older than expected.
+
+    Readings normally arrive 1-2 days late, so a longer gap means E.ON has
+    stopped receiving them (a smart meter, DCC or consent problem) or the
+    import is failing. Either way the Energy dashboard is about to show a
+    gap, so this gives an automation something to alert on.
+
+    It stays available while imports fail, since that is when it matters,
+    and switches on at the exact moment the latest reading becomes too old
+    rather than waiting for the next daily import.
+    """
+
+    _attr_attribution = ATTRIBUTION
+    _attr_has_entity_name = True
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: EonNextConsumptionCoordinator, fuel: str) -> None:
+        """Initialise the binary sensor."""
+        super().__init__(coordinator)
+        self.fuel = fuel
+        self._attr_name = f"{fuel.capitalize()} Readings Stale"
+        self._attr_unique_id = f"{coordinator.account_number}_{fuel}_readings_stale"
+        self._attr_device_info = coordinator.device_info
+        self._unsub_stale: CALLBACK_TYPE | None = None
+
+    def _readings_up_to(self) -> datetime | None:
+        return (self.coordinator.data or {}).get(self.fuel)
+
+    def _stale_at(self) -> datetime | None:
+        up_to = self._readings_up_to()
+        return up_to + timedelta(hours=READINGS_STALE_HOURS) if up_to else None
+
+    @property
+    def available(self) -> bool:
+        """Stay available when an import fails, as long as there is a reading to judge."""
+        return super().available or self._readings_up_to() is not None
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return True if the latest reading is older than the threshold."""
+        stale_at = self._stale_at()
+        if stale_at is None:
+            return None
+        return dt_util.utcnow() >= stale_at
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """When the latest reading ends, and whether the last import worked."""
+        up_to = self._readings_up_to()
+        return {
+            "readings_up_to": up_to.isoformat() if up_to else None,
+            "stale_after_hours": READINGS_STALE_HOURS,
+            "last_import_succeeded": self.coordinator.last_update_success,
+        }
+
+    @callback
+    def _cancel_stale_timer(self) -> None:
+        if self._unsub_stale:
+            self._unsub_stale()
+            self._unsub_stale = None
+
+    @callback
+    def _schedule_stale_timer(self) -> None:
+        """Wake up when the latest reading becomes too old."""
+        self._cancel_stale_timer()
+        stale_at = self._stale_at()
+        if stale_at and stale_at > dt_util.utcnow():
+            self._unsub_stale = async_track_point_in_utc_time(
+                self.hass, self._at_stale, stale_at
+            )
+
+    @callback
+    def _at_stale(self, _now: datetime) -> None:
+        self._unsub_stale = None
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Re-plan the timer whenever new readings arrive."""
+        self._schedule_stale_timer()
+        super()._handle_coordinator_update()
+
+    async def async_added_to_hass(self) -> None:
+        """Start the timer once added."""
+        await super().async_added_to_hass()
+        self._schedule_stale_timer()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Cancel any pending timer."""
+        self._cancel_stale_timer()
+        await super().async_will_remove_from_hass()
