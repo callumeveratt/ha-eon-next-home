@@ -10,8 +10,8 @@ import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -245,6 +245,8 @@ class Reading:
     end: datetime
     kwh: float
     cost: float | None  # GBP, VAT included, excluding standing charge
+    # Which property the reading is for, so each one's days are tracked separately
+    property_id: str = field(default="", compare=False)
 
 
 def _parse_reading(node: dict[str, Any]) -> Reading | None:
@@ -261,6 +263,70 @@ def _parse_reading(node: dict[str, Any]) -> Reading | None:
         None,
     )
     return Reading(dt_util.as_utc(start), dt_util.as_utc(end), float(node["value"]), cost)
+
+
+@dataclass
+class DayTotal:
+    """Consumption and cost for one local calendar day, across every property."""
+
+    day: date
+    kwh: float = 0.0
+    cost: float | None = 0.0  # None if any half-hour came without a cost
+    # Distinct (start, end) periods seen for each property, so a day only
+    # counts as complete for a property once every half-hour of it is in
+    periods: dict[str, set[tuple[datetime, datetime]]] = field(default_factory=dict)
+
+    @property
+    def start(self) -> datetime:
+        """Local midnight at the start of the day, in UTC."""
+        # UTC, because subtracting two times in the same local zone ignores a clock change
+        return dt_util.as_utc(dt_util.start_of_local_day(self.day))
+
+    @property
+    def end(self) -> datetime:
+        """Local midnight at the end of the day (23 or 25 hours on when the clocks change)."""
+        return dt_util.as_utc(dt_util.start_of_local_day(self.day + timedelta(days=1)))
+
+    def is_complete_for(self, property_id: str) -> bool:
+        """Whether one property's readings cover the whole day."""
+        periods = self.periods.get(property_id, set())
+        covered = sum((end - start for start, end in periods), timedelta())
+        return covered >= self.end - self.start
+
+
+def _tally_days(days: dict[date, DayTotal], readings: list[Reading]) -> None:
+    """Add each reading to the local day it starts in."""
+    for reading in readings:
+        day = dt_util.as_local(reading.start).date()
+        total = days.setdefault(day, DayTotal(day))
+        total.kwh += reading.kwh
+        total.cost = (
+            None if total.cost is None or reading.cost is None else total.cost + reading.cost
+        )
+        total.periods.setdefault(reading.property_id, set()).add((reading.start, reading.end))
+
+
+def _latest_complete_day(days: dict[date, DayTotal]) -> DayTotal | None:
+    """Return the most recent day that every property has a whole day of readings for.
+
+    With more than one property on the account (say the old and new home
+    after moving), one can be a day ahead of the other, so a day only counts
+    once it is complete for each property that has a complete day in these
+    readings. A property with no complete day at all (just started, or its
+    supply ended part-way through a day) can't hold the others back.
+    """
+    properties = {p for total in days.values() for p in total.periods}
+    tracked = {
+        p for p in properties if any(total.is_complete_for(p) for total in days.values())
+    }
+    return next(
+        (
+            days[d]
+            for d in sorted(days, reverse=True)
+            if tracked and all(days[d].is_complete_for(p) for p in tracked)
+        ),
+        None,
+    )
 
 
 def _floor_hour(when: datetime) -> datetime:
@@ -302,6 +368,8 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         self._tariffs = tariffs
         self.account_number = ev.account_number
         self._import_lock = asyncio.Lock()
+        # The latest whole day of readings per fuel, for the previous day sensors
+        self.previous_day: dict[str, DayTotal] = {}
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -384,9 +452,11 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
         }
         latest: datetime | None = None
         total = uncosted = 0
+        days: dict[date, DayTotal] = {}
         async for window_end, readings in self._async_iter_readings(fuel, fetch_from, now):
             total += len(readings)
             uncosted += sum(r.cost is None for r in readings)
+            _tally_days(days, readings)
             if readings:
                 self._write_statistics(fuel, readings, sums, consumption_id, cost_id)
                 batch_end = max(r.end for r in readings)
@@ -403,6 +473,10 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
                 total,
                 fuel,
             )
+        # Each import re-reads the last few days, so the latest whole day is
+        # always among these readings. If nothing came back, keep the last one
+        if previous_day := _latest_complete_day(days):
+            self.previous_day[fuel] = previous_day
         if latest is None:
             return self.data.get(fuel) if self.data else None
         return latest
@@ -495,7 +569,7 @@ class EonNextConsumptionCoordinator(DataUpdateCoordinator[dict[str, datetime | N
                     chunk = await self._async_refetch_by_day(
                         property_id, fuel, chunk_start, chunk_end
                     )
-                readings += chunk
+                readings += [replace(r, property_id=property_id) for r in chunk]
             yield chunk_end, readings
             chunk_start = chunk_end
             if chunk_start < end:
