@@ -44,7 +44,7 @@ from .energy import (
 from .history import EonNextChargingHistoryCoordinator
 from .meter_info import (
     EonNextMeterInfoCoordinator,
-    meter_fuels,
+    device_identifiers,
     place_new_meter_devices,
 )
 
@@ -286,13 +286,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         account=account,
     )
 
-    place_new_meter_devices(
-        hass,
-        entry,
-        coordinator.account_number,
-        {*consumption.fuels, *meter_fuels(meter_info, consumption.fuels)},
-    )
+    existing = device_identifiers(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    place_new_meter_devices(hass, entry, coordinator.account_number, existing)
 
     # Reload the entry whenever the user saves new options (e.g. scan interval).
     # Update listeners also fire when entry data changes, such as every token

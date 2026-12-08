@@ -9,6 +9,7 @@ from unittest.mock import PropertyMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -371,14 +372,20 @@ async def test_upgrade_carries_area_and_labels_to_meters(
         identifiers={(DOMAIN, f"{ACCOUNT}_energy")},
         name="E.ON Next Energy",
     )
-    devices.async_update_device(old.id, area_id="utility", labels={"bills"})
+    # A real area, as Home Assistant puts its name into new entity ids
+    area = ar.async_get(hass).async_create("Utility").id
+    devices.async_update_device(old.id, area_id=area, labels={"bills"})
 
     await _start(hass, entry, FakeKraken())
 
     for fuel in ("electricity", "gas"):
         meter = _meter_device(hass, fuel)
-        assert (meter.area_id, meter.labels) == ("utility", {"bills"})
+        assert (meter.area_id, meter.labels) == (area, {"bills"})
         assert meter.name == f"E.ON Next {fuel.capitalize()} Meter"
+        # Placed after the entities were named, so ids match a fresh install's
+        for key in ("current_rate", "meter_status"):
+            entity_id = _entity_id(hass, f"{ACCOUNT}_{fuel}_{key}")
+            assert entity_id.startswith(f"sensor.e_on_next_{fuel}_meter_")
 
     devices.async_update_device(
         _meter_device(hass, "electricity").id, area_id=None, labels=set()
