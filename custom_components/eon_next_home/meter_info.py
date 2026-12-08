@@ -227,6 +227,40 @@ def meter_fuels(
     return found or list(supplied)
 
 
+def place_new_meter_devices(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    account_number: str,
+    fuels: set[str],
+) -> None:
+    """Create meter devices with the energy device's area and labels.
+
+    A meter's entities used to be on the energy device, so without this they'd
+    drop out of its area and labels on upgrade. Only a device that doesn't exist
+    yet is placed, so what the user changes afterwards stays. Call before the
+    platforms are set up, as they create the devices.
+    """
+    registry = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(registry, entry.entry_id)
+    identifiers = {i for d in devices for i in d.identifiers}
+    energy = next(
+        (d for d in devices if (DOMAIN, f"{account_number}_energy") in d.identifiers),
+        None,
+    )
+    if energy is None:
+        return
+    for fuel in fuels:
+        identifier = meter_identifier(account_number, fuel)
+        if identifier in identifiers:
+            continue
+        meter = registry.async_get_or_create(
+            config_entry_id=entry.entry_id, identifiers={identifier}
+        )
+        registry.async_update_device(
+            meter.id, area_id=energy.area_id, labels=energy.labels
+        )
+
+
 class EonNextMeterInfoCoordinator(DataUpdateCoordinator[MeterInfo]):
     """Fetches the smart meters' details once a day."""
 

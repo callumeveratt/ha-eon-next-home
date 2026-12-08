@@ -357,6 +357,42 @@ async def test_upgrade_moves_entities_and_deletes_none(hass: HomeAssistant) -> N
     assert registry.async_get(missing.entity_id).device_id == old.id
 
 
+async def test_upgrade_carries_area_and_labels_to_meters(
+    hass: HomeAssistant,
+) -> None:
+    """New meter devices start where the energy device was.
+
+    Only when they're created: what the user changes afterwards stays.
+    """
+    entry = _entry(hass)
+    devices = dr.async_get(hass)
+    old = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, f"{ACCOUNT}_energy")},
+        name="E.ON Next Energy",
+    )
+    devices.async_update_device(old.id, area_id="utility", labels={"bills"})
+
+    await _start(hass, entry, FakeKraken())
+
+    for fuel in ("electricity", "gas"):
+        meter = _meter_device(hass, fuel)
+        assert (meter.area_id, meter.labels) == ("utility", {"bills"})
+        assert meter.name == f"E.ON Next {fuel.capitalize()} Meter"
+
+    devices.async_update_device(
+        _meter_device(hass, "electricity").id, area_id=None, labels=set()
+    )
+    devices.async_update_device(_meter_device(hass, "gas").id, area_id="garage")
+    with _patch(FakeKraken()):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    electricity = _meter_device(hass, "electricity")
+    assert (electricity.area_id, electricity.labels) == (None, set())
+    assert _meter_device(hass, "gas").area_id == "garage"
+
+
 async def test_meter_devices_and_diagnostics(
     hass: HomeAssistant, entity_registry_enabled_by_default
 ) -> None:
