@@ -1,4 +1,4 @@
-"""Tests for Electricity Cheap Rate and Electricity Effective Rate.
+"""Tests for the electricity meter's Cheap Rate and Effective Rate.
 
 On Next Drive Smart, E.ON bills the whole home at the off-peak rate in the
 overnight window and while one of its smart-charging slots is running (boost
@@ -60,7 +60,7 @@ def _coordinators(tariff, slots=()):
     tariffs = SimpleNamespace(
         data={"electricity": tariff},
         account_number="A-1",
-        device_info=DEVICE,
+        meter_device_info=lambda fuel: DEVICE,
         last_update_success=True,
         async_add_listener=lambda *a, **k: lambda: None,
     )
@@ -167,9 +167,9 @@ def test_identity() -> None:
     cheap = bs.EonNextCheapRateBinarySensor(tariffs, ev)
     effective = sn.EonNextEffectiveRateSensor(tariffs, ev)
     assert cheap.unique_id == "A-1_electricity_cheap_rate"
-    assert cheap.name == "Electricity Cheap Rate"
+    assert cheap.name == "Cheap Rate"
     assert effective.unique_id == "A-1_electricity_effective_rate"
-    assert effective.name == "Electricity Effective Rate"
+    assert effective.name == "Effective Rate"
     assert effective.native_unit_of_measurement == "GBP/kWh"
     assert cheap.device_info is DEVICE and effective.device_info is DEVICE
 
@@ -265,12 +265,13 @@ def _setup_data(tariff):
         tariffs=SimpleNamespace(
             data={"electricity": tariff} if tariff else {},
             account_number="A-1",
-            device_info=DEVICE,
+            meter_device_info=lambda fuel: DEVICE,
             last_update_success=True,
             async_add_listener=lambda *a, **k: lambda: None,
         ),
         consumption=SimpleNamespace(fuels=[]),
         history=None,
+        meter_info=None,
         account=None,
     )
 

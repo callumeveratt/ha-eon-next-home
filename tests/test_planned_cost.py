@@ -61,6 +61,7 @@ def _sensor(tariff, slots=(), ev_data=..., ev_ok=True, tariff_ok=True):
         data={"electricity": tariff},
         account_number="A-1",
         device_info=TARIFF_DEVICE,
+        meter_device_info=lambda fuel: TARIFF_DEVICE,
         last_update_success=tariff_ok,
         async_add_listener=lambda *a, **k: lambda: None,
     )
@@ -275,10 +276,12 @@ def _setup_data(tariff, has_ev):
             data={"electricity": tariff} if tariff else {},
             account_number="A-1",
             device_info=TARIFF_DEVICE,
+            meter_device_info=lambda fuel: TARIFF_DEVICE,
             last_update_success=True,
             async_add_listener=lambda *a, **k: lambda: None,
         ),
         consumption=SimpleNamespace(fuels=[]),
+        meter_info=None,
         account=None,
         history=None,
     )

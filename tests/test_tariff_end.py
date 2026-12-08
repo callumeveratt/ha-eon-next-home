@@ -100,7 +100,7 @@ async def test_sensors_per_fuel(
     freezer.move_to("2026-11-03T05:50:00+00:00")
     await _setup(hass, FakeKraken())
     for fuel in ("electricity", "gas"):
-        state = hass.states.get(f"sensor.e_on_next_energy_{fuel}_tariff_ends")
+        state = hass.states.get(f"sensor.e_on_next_{fuel}_meter_tariff_ends")
         assert state.state == "2027-04-29T23:00:00+00:00"
         assert state.attributes["device_class"] == "timestamp"
         assert state.attributes["tariff"] == "Next Drive Smart V6.5"
@@ -254,7 +254,7 @@ async def test_a_poll_raises_it_for_each_fuel_and_a_follow_on_clears_it(
         issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas"))
         is not None
     )
-    state = hass.states.get("sensor.e_on_next_energy_electricity_tariff_ends")
+    state = hass.states.get("sensor.e_on_next_electricity_meter_tariff_ends")
     assert state.attributes["renewed"] is True
     # Then gas: its follow-on comes from the gas agreements
     with patch.object(
@@ -335,15 +335,14 @@ async def test_the_sensor_shows_the_last_day(
     await hass.config.async_set_time_zone("Europe/London")
     freezer.move_to("2026-11-03T05:50:00+00:00")
     await _setup(hass, FakeKraken())
-    state = hass.states.get("sensor.e_on_next_energy_gas_tariff_ends")
+    state = hass.states.get("sensor.e_on_next_gas_meter_tariff_ends")
     assert state.attributes["last_day"] == "2027-04-29"
     # No tariff: unavailable, like the other tariff sensors; nothing to report
     tariffs = _coordinator(hass)
     tariffs.async_set_updated_data({"electricity": None, "gas": None})
     await hass.async_block_till_done()
     assert (
-        hass.states.get("sensor.e_on_next_energy_gas_tariff_ends").state
-        == "unavailable"
+        hass.states.get("sensor.e_on_next_gas_meter_tariff_ends").state == "unavailable"
     )
     from custom_components.eon_next_home.sensor import EonNextTariffEndsSensor
 

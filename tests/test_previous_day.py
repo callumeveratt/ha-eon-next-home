@@ -25,10 +25,10 @@ from custom_components.eon_next_home.energy import (
 )
 
 LONDON = "Europe/London"
-ELEC_KWH = "sensor.e_on_next_energy_electricity_previous_day_consumption"
-ELEC_COST = "sensor.e_on_next_energy_electricity_previous_day_cost"
-GAS_KWH = "sensor.e_on_next_energy_gas_previous_day_consumption"
-GAS_COST = "sensor.e_on_next_energy_gas_previous_day_cost"
+ELEC_KWH = "sensor.e_on_next_electricity_meter_previous_day_consumption"
+ELEC_COST = "sensor.e_on_next_electricity_meter_previous_day_cost"
+GAS_KWH = "sensor.e_on_next_gas_meter_previous_day_consumption"
+GAS_COST = "sensor.e_on_next_gas_meter_previous_day_cost"
 
 
 def _readings(

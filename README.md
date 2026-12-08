@@ -56,17 +56,37 @@ Statistics aren't entity states, so they can't be shown on most cards or used in
 | Charger Max Power | Charger rated power (kW) | Diagnostic |
 | Last Charging Session | kWh added in the most recent finished charging session (E.ON lists a session once it ends; brief connections that added nothing are skipped). Attributes `start`, `end`, `soc_change`, `soc_final` and `recent_sessions` (the last 10, including any that added nothing). Updated every 30 minutes | — |
 | Charged Last 24 Hours | kWh delivered in E.ON's completed charging slots over the last 24 hours. Attribute `slots` (each with `energy_kwh` and `location`: `at_home` / `away`). Updated every 30 minutes | — |
-| Electricity Current Rate | Unit rate right now (GBP/kWh, inc. VAT). Attributes list the upcoming time-of-use windows | — |
-| Electricity Effective Rate | The rate the whole home is actually paying now: the same as Electricity Current Rate, except during one of E.ON's smart-charging slots, when it's the off-peak rate (see Electricity Cheap Rate). Use it to price your usage. Attribute `reason`. Only created on tariffs with a cheaper off-peak rate |
-| Electricity Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
-| Electricity Tariff Ends | When your tariff agreement ends (unknown for a tariff with no end date). Agreements end at midnight, so attribute `last_day` is the last day the tariff covers - the day before. Attributes `tariff` and `renewed` (E.ON already shows the tariff that follows it) too. Six weeks before the end, if nothing follows it yet, a repair appears in Settings → System → Repairs; it clears by itself once E.ON shows your next tariff | — |
-| Electricity Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
-| Electricity Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
-| Electricity Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
-| Gas Current Rate / Standing Charge / Tariff Ends / Readings Up To / Previous Day Consumption / Previous Day Cost | As above, for gas (only if you have gas with E.ON Next) | — |
-| Account Balance | Your balance with E.ON Next in £: positive in credit, negative in debit. On the E.ON Next Energy device, like the other account figures, which are all updated every 6 hours (every 5 minutes until the first read succeeds) | — |
+
+### 📟 Meters
+
+Each fuel gets its own device, **E.ON Next Electricity Meter** and **E.ON Next Gas Meter** (gas only if you have gas with E.ON Next). The device page shows the meter's manufacturer, SMETS version, model code, firmware and serial number, refreshed once a day so a firmware update or meter exchange shows up without a restart.
+
+| Entity | Description | Category |
+|--------|-------------|----------|
+| Current Rate | Unit rate right now (GBP/kWh, inc. VAT). Attributes list the upcoming time-of-use windows | — |
+| Effective Rate | Electricity meter only. The rate the whole home is actually paying now: the same as Current Rate, except during one of E.ON's smart-charging slots, when it's the off-peak rate (see Cheap Rate). Use it to price your usage. Attribute `reason`. Only created on tariffs with a cheaper off-peak rate | — |
+| Standing Charge | Daily standing charge (GBP/day, inc. VAT) | — |
+| Tariff Ends | When your tariff agreement ends (unknown for a tariff with no end date). Agreements end at midnight, so attribute `last_day` is the last day the tariff covers - the day before. Attributes `tariff` and `renewed` (E.ON already shows the tariff that follows it) too. Six weeks before the end, if nothing follows it yet, a repair appears in Settings → System → Repairs; it clears by itself once E.ON shows your next tariff | — |
+| Readings Up To | End of the latest half-hour E.ON Next has a reading for | Diagnostic |
+| Readings Stale | On when E.ON Next's latest reading for that fuel is more than 4 days (96 hours) old. Readings normally arrive up to 2 days late and are imported once a day, so they can be nearly 3 days old on a normal day. Past 4 days a whole day is overdue, which means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` | Diagnostic |
+| Previous Day Consumption | kWh used on the latest whole day E.ON Next has readings for (usually yesterday or the day before, as readings are 1–2 days behind). Attributes `date`, `start`, `end` | — |
+| Previous Day Cost | What E.ON Next charged for that day (GBP, inc. VAT, excluding the standing charge). Unknown if any half-hour of the day came without a cost. Attributes as above | — |
+| Status | Smart meter status, e.g. `commissioned`. Attributes `smets_version`, `payment_mode` and, on the electricity meter, `network_devices` (everything on the meter's home area network: comms hub, in-home display, consumer access device). Disabled by default | Diagnostic |
+| Consumer Access Device | Electricity meter only. On when a consumer access device (CAD) is paired with the meter, the usual way to get live readings since E.ON Next's own data is 1 to 2 days behind. Attributes `manufacturer`, `model`. Disabled by default | Diagnostic |
+| Data Frequency | Electricity meter only. How often E.ON Next collects your smart meter data (`half_hourly`, `daily` or `monthly`). Disabled by default | Diagnostic |
+| MPAN / MPRN | The meter point number. Disabled by default because it identifies your supply | Diagnostic |
+
+### 💷 Account
+
+Account figures are on the **E.ON Next Energy** device. Earlier versions put the rate, standing charge, readings and off-peak entities there too: on upgrade they move to the meter devices with their entity ids and history unchanged.
+
+| Entity | Description | Category |
+|--------|-------------|----------|
+| Account Balance | Your balance with E.ON Next in £: positive in credit, negative in debit. The account figures are all updated every 6 hours (every 5 minutes until the first read succeeds) | — |
 | Projected Balance | Where E.ON expects your balance to be in a year's time, in £ | — |
 | Direct Debit | Your current direct debit in £ (for ordinary account payments, if there's also one for, say, a debt repayment plan); unknown on a variable direct debit, which takes each bill as it comes, or if you pay another way. Attributes `payment_frequency` (`monthly`, `weekly` or `planned`), `payment_every` (e.g. 1 for every month), `payment_day`, `variable_payment`, `payment_holiday` and `suggested_payment` (what E.ON's last payment review suggested) | — |
+| Payments Need Review | On when E.ON's own review says your direct debit should change. Attributes `payment` (the current one), `suggested_payment`, `target_balance` and `reviewed_at` | — |
+| Tariff Renewal Available | On when E.ON says you can renew your tariff | — |
 
 On time-of-use tariffs such as Next Drive, the current rate changes at the exact start and end of each window, including around the clocks changing. Day/night (Economy 7) tariffs aren't supported for rate sensors yet. Usage and cost import still works on those tariffs.
 
@@ -82,11 +102,8 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Smart Charge Device Active | Whether the Kraken device is registered and live |
 | Vehicle Link Problem | On when E.ON reports a problem with its link to the car: one of its alert messages, a lost connection or a failed authorisation with the car maker. Until it's fixed E.ON plans no charging. Attributes `details`, `alerts` (message and time) and `reauthentication_supported`. A repair also appears under Settings → Repairs while it's on |
 | Ready For Smart Charging | On when E.ON can smart-charge the car now: home, plugged in and controllable (`smart_control_capable`, `smart_control_in_progress` or `boosting`). Off when the app would show the car as unplugged or unavailable, even before any slot is planned. Unknown if E.ON doesn't report a state |
-| Electricity Off-Peak | On during the tariff's cheapest window (e.g. 00:00–06:00 on Next Drive). Only created on tariffs with a cheaper off-peak rate |
-| Electricity Cheap Rate | On whenever the whole home is on the off-peak rate: in the off-peak window, or while one of E.ON's smart-charging slots is running. On [Next Drive Smart](https://www.eonnext.com/tariffs/next-drive/smart) E.ON bills the whole home at the off-peak rate during its smart-charging slots, day or night; boost charging is billed at the normal rate, so boost slots don't count. Attribute `reason` (`off_peak`, `smart_charge_slot` or none). Only created on tariffs with a cheaper off-peak rate |
-| Electricity Readings Stale / Gas Readings Stale | Diagnostic. On when E.ON Next's latest reading for that fuel is more than 4 days (96 hours) old. Readings normally arrive up to 2 days late and are imported once a day, so they can be nearly 3 days old on a normal day. Past 4 days a whole day is overdue, which means E.ON has stopped receiving them (a smart meter or DCC problem) or the import is failing, and the Energy dashboard will soon show a gap. Stays available while imports fail. Attributes `readings_up_to`, `stale_after_hours` and `last_import_succeeded` |
-| Payments Need Review | On when E.ON's own review says your direct debit should change. Attributes `payment` (the current one), `suggested_payment`, `target_balance` and `reviewed_at` |
-| Tariff Renewal Available | On when E.ON says you can renew your tariff |
+| Off-Peak | On the electricity meter, on during the tariff's cheapest window (e.g. 00:00–06:00 on Next Drive). Only created on tariffs with a cheaper off-peak rate |
+| Cheap Rate | On the electricity meter, on whenever the whole home is on the off-peak rate: in the off-peak window, or while one of E.ON's smart-charging slots is running. On [Next Drive Smart](https://www.eonnext.com/tariffs/next-drive/smart) E.ON bills the whole home at the off-peak rate during its smart-charging slots, day or night; boost charging is billed at the normal rate, so boost slots don't count. Attribute `reason` (`off_peak`, `smart_charge_slot` or none). Only created on tariffs with a cheaper off-peak rate |
 
 ### 🔘 Switches
 
@@ -233,7 +250,7 @@ The integration's device is called **E.ON Next**, so its entities are named e.g.
 ## How it works
 
 - All reads and writes use the **Kraken GraphQL API** (`api.eonnext-kraken.energy`) — the same endpoint E.ON Next's app backend is built on
-- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly and meter readings once a day
+- EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly, meter readings once a day and meter details (make, model, firmware) once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
 - **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged, E.ON changes its plan or the target charge or ready-by time is set from Home Assistant, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval

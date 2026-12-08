@@ -61,6 +61,7 @@ from .coordinator import RATE_LIMIT_ERROR, EonNextEVCoordinator, RidesOutBlips
 if TYPE_CHECKING:
     from .account import EonNextAccountCoordinator
     from .history import EonNextChargingHistoryCoordinator
+    from .meter_info import EonNextMeterInfoCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,8 +78,15 @@ class EonNextData:
     consumption: EonNextConsumptionCoordinator
     # Charging sessions and completed slots (history.py)
     history: EonNextChargingHistoryCoordinator | None = None
+    # Smart meter make, model and firmware (meter_info.py)
+    meter_info: EonNextMeterInfoCoordinator | None = None
     # Balance and payments (account.py)
     account: EonNextAccountCoordinator | None = None
+
+
+def meter_identifier(account_number: str, fuel: str) -> tuple[str, str]:
+    """Device registry identifier for a fuel's meter."""
+    return (DOMAIN, f"{account_number}_{fuel}_meter")
 
 
 # ── Tariffs ────────────────────────────────────────────────────────────────────
@@ -248,17 +256,32 @@ class EonNextTariffCoordinator(
         self._ev = ev
         self.account_number = ev.account_number
         self.property_ids: list[str] = []
+        # Set once the meter details coordinator exists, so devices start with
+        # their make, model and firmware
+        self.meter_info: EonNextMeterInfoCoordinator | None = None
 
     @property
     def device_info(self) -> DeviceInfo:
-        """Return DeviceInfo for the energy supply (separate from the EV device)."""
+        """DeviceInfo for the account (balance and payments)."""
         return DeviceInfo(
             identifiers={(DOMAIN, f"{self.account_number}_energy")},
             name="E.ON Next Energy",
             manufacturer="E.ON Next",
-            model="Smart meter",
+            model="Account",
             entry_type=DeviceEntryType.SERVICE,
             configuration_url="https://home.eonnext.com",
+        )
+
+    def meter_device_info(self, fuel: str) -> DeviceInfo:
+        """DeviceInfo for a fuel's meter, which holds that fuel's tariff and readings."""
+        # Only details E.ON reported, so a missing one never blanks the device.
+        # Built in one call: newer Home Assistant makes DeviceInfo a dataclass.
+        details = self.meter_info.device_details(fuel) if self.meter_info else {}
+        return DeviceInfo(
+            identifiers={meter_identifier(self.account_number, fuel)},
+            name=f"E.ON Next {fuel.capitalize()} Meter",
+            configuration_url="https://home.eonnext.com",
+            **{k: v for k, v in details.items() if v is not None},
         )
 
     async def _async_update_data(self) -> dict[str, FuelTariff | None]:
@@ -507,10 +530,9 @@ class EonNextConsumptionCoordinator(
         # report it as last_import_succeeded
         self.import_failed = False
 
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Readings belong to the same energy device as the tariffs."""
-        return self._tariffs.device_info
+    def meter_device_info(self, fuel: str) -> DeviceInfo:
+        """Readings belong to the fuel's meter device, like its tariff."""
+        return self._tariffs.meter_device_info(fuel)
 
     @property
     def fuels(self) -> list[str]:

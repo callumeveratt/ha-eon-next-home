@@ -42,6 +42,7 @@ from .energy import (
     tariff_ending_issue_id,
 )
 from .history import EonNextChargingHistoryCoordinator
+from .meter_info import EonNextMeterInfoCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -264,11 +265,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, history.async_refresh(), f"{DOMAIN}_charging_history"
         )
 
+    # Meter details only describe the meter devices, so a failure doesn't stop
+    # setup. It is awaited so the devices start with their make and model.
+    meter_info = EonNextMeterInfoCoordinator(hass, entry, coordinator, tariffs)
+    await meter_info.async_refresh()
+    # The daily refresh keeps the meter devices current, so it runs even when
+    # no entity listens to it
+    entry.async_on_unload(meter_info.async_add_listener(_noop))
+
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = EonNextData(
         ev=coordinator,
         tariffs=tariffs,
         consumption=consumption,
         history=history,
+        meter_info=meter_info,
         account=account,
     )
 

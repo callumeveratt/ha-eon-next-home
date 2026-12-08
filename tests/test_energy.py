@@ -296,32 +296,32 @@ async def test_entities_and_boundaries(
     fake = FakeKraken()
     await _setup(hass, fake)
 
-    rate = hass.states.get("sensor.e_on_next_energy_electricity_current_rate")
+    rate = hass.states.get("sensor.e_on_next_electricity_meter_current_rate")
     assert rate is not None, [s.entity_id for s in hass.states.async_all()]
     assert float(rate.state) == pytest.approx(0.07619)
     assert rate.attributes["unit_of_measurement"] == "GBP/kWh"
     assert rate.attributes["next_rate"] == pytest.approx(0.24355)
     assert rate.attributes["current_rate_ends"] == "2026-11-03T06:00:00+00:00"
     assert (
-        hass.states.get("binary_sensor.e_on_next_energy_electricity_off_peak").state
+        hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state
         == "on"
     )
     assert float(
-        hass.states.get("sensor.e_on_next_energy_gas_current_rate").state
+        hass.states.get("sensor.e_on_next_gas_meter_current_rate").state
     ) == pytest.approx(0.0628005)
     assert float(
-        hass.states.get("sensor.e_on_next_energy_electricity_standing_charge").state
+        hass.states.get("sensor.e_on_next_electricity_meter_standing_charge").state
     ) == pytest.approx(0.57143)
-    assert hass.states.get("binary_sensor.e_on_next_energy_gas_off_peak") is None
+    assert hass.states.get("binary_sensor.e_on_next_gas_meter_off_peak") is None
 
     freezer.move_to("2026-11-03T06:00:01+00:00")
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert float(
-        hass.states.get("sensor.e_on_next_energy_electricity_current_rate").state
+        hass.states.get("sensor.e_on_next_electricity_meter_current_rate").state
     ) == pytest.approx(0.24355)
     assert (
-        hass.states.get("binary_sensor.e_on_next_energy_electricity_off_peak").state
+        hass.states.get("binary_sensor.e_on_next_electricity_meter_off_peak").state
         == "off"
     )
 
@@ -359,7 +359,7 @@ async def test_statistics_backfill_and_overlap(
     assert gas[-1]["sum"] == pytest.approx(0.5 * 48 * 26)
 
     readings_up_to = hass.states.get(
-        "sensor.e_on_next_energy_electricity_readings_up_to"
+        "sensor.e_on_next_electricity_meter_readings_up_to"
     )
     assert readings_up_to.state == "2026-11-02T00:00:00+00:00"
 
@@ -387,7 +387,7 @@ async def test_statistics_backfill_and_overlap(
     sums = [r["sum"] for r in rows]
     assert sums == sorted(sums)  # never decreases across the re-imported boundary
     assert (
-        hass.states.get("sensor.e_on_next_energy_electricity_readings_up_to").state
+        hass.states.get("sensor.e_on_next_electricity_meter_readings_up_to").state
         == "2026-11-03T00:00:00+00:00"
     )
 
@@ -529,7 +529,7 @@ async def test_readings_stale_sensor(
         datetime(2026, 10, 30, tzinfo=UTC), 48 * 3, 0.25, 24.355
     )
     entry = await _setup(hass, fake)
-    elec = "binary_sensor.e_on_next_energy_electricity_readings_stale"
+    elec = "binary_sensor.e_on_next_electricity_meter_readings_stale"
     # Days pass in this test, so every coordinator polls: keep E.ON faked throughout
     with patch(
         "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
@@ -543,7 +543,7 @@ async def test_readings_stale_sensor(
         assert state.attributes["last_import_succeeded"] is True
         # Gas is supplied (it has a tariff) but E.ON has never sent a reading
         assert (
-            hass.states.get("binary_sensor.e_on_next_energy_gas_readings_stale").state
+            hass.states.get("binary_sensor.e_on_next_gas_meter_readings_stale").state
             == "unknown"
         )
 
