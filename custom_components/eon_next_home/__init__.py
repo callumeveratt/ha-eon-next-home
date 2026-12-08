@@ -42,7 +42,11 @@ from .energy import (
     tariff_ending_issue_id,
 )
 from .history import EonNextChargingHistoryCoordinator
-from .meter_info import EonNextMeterInfoCoordinator
+from .meter_info import (
+    EonNextMeterInfoCoordinator,
+    device_identifiers,
+    place_new_meter_devices,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -282,7 +286,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         account=account,
     )
 
+    existing = device_identifiers(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    place_new_meter_devices(hass, entry, coordinator.account_number, existing)
 
     # Reload the entry whenever the user saves new options (e.g. scan interval).
     # Update listeners also fire when entry data changes, such as every token

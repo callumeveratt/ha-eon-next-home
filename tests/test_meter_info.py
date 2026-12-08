@@ -9,6 +9,7 @@ from unittest.mock import PropertyMock, patch
 
 import pytest
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -355,6 +356,48 @@ async def test_upgrade_moves_entities_and_deletes_none(hass: HomeAssistant) -> N
     assert moved.device_id == _meter_device(hass, "electricity").id
     assert hass.states.get(rate.entity_id) is not None
     assert registry.async_get(missing.entity_id).device_id == old.id
+
+
+async def test_upgrade_carries_area_and_labels_to_meters(
+    hass: HomeAssistant,
+) -> None:
+    """New meter devices start where the energy device was.
+
+    Only when they're created: what the user changes afterwards stays.
+    """
+    entry = _entry(hass)
+    devices = dr.async_get(hass)
+    old = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, f"{ACCOUNT}_energy")},
+        name="E.ON Next Energy",
+    )
+    # A real area, as Home Assistant puts its name into new entity ids
+    area = ar.async_get(hass).async_create("Utility").id
+    devices.async_update_device(old.id, area_id=area, labels={"bills"})
+
+    await _start(hass, entry, FakeKraken())
+
+    for fuel in ("electricity", "gas"):
+        meter = _meter_device(hass, fuel)
+        assert (meter.area_id, meter.labels) == (area, {"bills"})
+        assert meter.name == f"E.ON Next {fuel.capitalize()} Meter"
+        # Placed after the entities were named, so ids match a fresh install's
+        for key in ("current_rate", "meter_status"):
+            entity_id = _entity_id(hass, f"{ACCOUNT}_{fuel}_{key}")
+            assert entity_id.startswith(f"sensor.e_on_next_{fuel}_meter_")
+
+    devices.async_update_device(
+        _meter_device(hass, "electricity").id, area_id=None, labels=set()
+    )
+    devices.async_update_device(_meter_device(hass, "gas").id, area_id="garage")
+    with _patch(FakeKraken()):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    electricity = _meter_device(hass, "electricity")
+    assert (electricity.area_id, electricity.labels) == (None, set())
+    assert _meter_device(hass, "gas").area_id == "garage"
 
 
 async def test_meter_devices_and_diagnostics(

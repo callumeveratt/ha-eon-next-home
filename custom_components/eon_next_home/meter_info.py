@@ -227,6 +227,42 @@ def meter_fuels(
     return found or list(supplied)
 
 
+def device_identifiers(hass: HomeAssistant, entry: ConfigEntry) -> set[tuple[str, str]]:
+    """The identifiers of the devices this entry has now."""
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    return {i for d in devices for i in d.identifiers}
+
+
+def place_new_meter_devices(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    account_number: str,
+    existing: set[tuple[str, str]],
+) -> None:
+    """Give newly created meter devices the energy device's area and labels.
+
+    A meter's entities used to be on the energy device, so without this they'd
+    drop out of its area and labels on upgrade. `existing` is what
+    device_identifiers returned before the platforms were set up: a device that
+    was already there is left as the user has it. Call after the platforms are
+    set up, so the new entity ids don't take the area's name.
+    """
+    registry = dr.async_get(hass)
+    devices = dr.async_entries_for_config_entry(registry, entry.entry_id)
+    energy = next(
+        (d for d in devices if (DOMAIN, f"{account_number}_energy") in d.identifiers),
+        None,
+    )
+    if energy is None:
+        return
+    new = {meter_identifier(account_number, fuel) for fuel in FUELS} - existing
+    for meter in devices:
+        if new & meter.identifiers:
+            registry.async_update_device(
+                meter.id, area_id=energy.area_id, labels=energy.labels
+            )
+
+
 class EonNextMeterInfoCoordinator(DataUpdateCoordinator[MeterInfo]):
     """Fetches the smart meters' details once a day."""
 

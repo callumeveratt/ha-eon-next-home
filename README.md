@@ -78,7 +78,7 @@ Each fuel gets its own device, **E.ON Next Electricity Meter** and **E.ON Next G
 
 ### 💷 Account
 
-Account figures are on the **E.ON Next Energy** device. Earlier versions put the rate, standing charge, readings and off-peak entities there too: on upgrade they move to the meter devices with their entity ids and history unchanged.
+Account figures are on the **E.ON Next Energy** device. Earlier versions put the rate, standing charge, readings and off-peak entities there too: on upgrade they move to the meter devices with their entity ids and history unchanged. The new meter devices start with the area and labels of E.ON Next Energy.
 
 | Entity | Description | Category |
 |--------|-------------|----------|
