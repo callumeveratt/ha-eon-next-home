@@ -186,14 +186,18 @@ actions:
 
 ## Installation
 
-### Via HACS (Recommended)
+### Via the Marketplace (Recommended)
 
-1. Open **HACS** in Home Assistant
-2. Go to **Integrations**
-3. Click the **⋮** menu → **Custom repositories**
-4. Enter this repository URL and set the category to **Integration**
-5. Click **Add**, then find and click **Download** on the E.ON Next Home card
-6. Restart Home Assistant
+[![Open this repository in the Marketplace](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=callumeveratt&repository=ha-eon-next-home&category=integration)
+
+Click **Download**, then restart Home Assistant.
+
+Or by hand:
+
+1. Open **Settings → Marketplace** (HACS on Home Assistant before 2026.11)
+2. From the **⋮** menu choose **Custom repositories**, and add `https://github.com/callumeveratt/ha-eon-next-home` as an **Integration**
+3. Find **E.ON Next Home** and click **Download**
+4. Restart Home Assistant
 
 ### Manual
 
