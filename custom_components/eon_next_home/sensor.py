@@ -120,6 +120,7 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         icon="mdi:car-electric",
         entity_category=EntityCategory.DIAGNOSTIC,
         value_fn=lambda d: _ev_device(d).get("name"),
+        attrs_fn=lambda d: {"vehicle_id": _ev_device(d).get("id")},
     ),
     # ── Car battery ───────────────────────────────────────────────────────────
     EonNextEVSensorDescription(

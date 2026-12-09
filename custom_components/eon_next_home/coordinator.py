@@ -270,6 +270,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         self,
         departure_time: str,
         target_soc: int,
+        device_id: str | None = None,
     ) -> None:
         """Write the ready-by time and target SoC via setDevicePreferences.
 
@@ -279,7 +280,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         updates (e.g. copying the car's charge limit) always set every day the
         same. So the new values go to all seven days.
         """
-        device_id = self.ev_device_id or self.device_id
+        device_id = device_id or self.ev_device_id or self.device_id
         if not device_id:
             raise HomeAssistantError(
                 "Can't set charging preferences: the EV's device ID isn't known yet"
@@ -308,6 +309,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         ready_by: str | None = None,
         *,
         announce: bool = True,
+        expected_vehicle_id: str | None = None,
     ) -> dict[str, Any]:
         """Set the target charge and/or ready-by time, and confirm E.ON kept them.
 
@@ -323,17 +325,23 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         if target_soc is None and ready_by is None:
             raise HomeAssistantError("Give a target charge, a ready-by time or both")
         async with self._prefs_lock:
-            return await self._async_write_preferences(target_soc, ready_by, announce)
+            return await self._async_write_preferences(
+                target_soc, ready_by, announce, expected_vehicle_id
+            )
 
     async def _async_write_preferences(
-        self, target_soc: int | None, ready_by: str | None, announce: bool
+        self,
+        target_soc: int | None,
+        ready_by: str | None,
+        announce: bool,
+        expected_vehicle_id: str | None,
     ) -> dict[str, Any]:
         """async_set_charge_preferences, for a caller already holding _prefs_lock."""
         self._prefs_version += 1
         self._prefs_writing += 1
         try:
             now = await self._async_read_preferences()
-            ev = _ev_device(now)
+            ev = _checked_vehicle(now, expected_vehicle_id)
             if self._note_outside_change(self.data, now):
                 self._show_schedules(ev.get("id"), _schedules_of(ev))
             previous = _schedules_of(ev)
@@ -345,16 +353,23 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             target_soc = int(target_soc)
             ready_by = ready_by[:5]
 
-            await self.async_set_preferences(ready_by, target_soc)
+            await self.async_set_preferences(ready_by, target_soc, ev.get("id"))
             # E.ON re-plans after a change: look again soon
             self._start_busy()
             return await self._async_confirm_preferences(
-                ready_by, target_soc, ev.get("id"), previous, announce
+                ready_by,
+                target_soc,
+                ev.get("id"),
+                previous,
+                announce,
+                expected_vehicle_id=expected_vehicle_id,
             )
         finally:
             self._prefs_writing -= 1
 
-    async def async_replan(self) -> dict[str, Any]:
+    async def async_replan(
+        self, expected_vehicle_id: str | None = None
+    ) -> dict[str, Any]:
         """Ask E.ON to plan the charging again.
 
         E.ON re-plans whenever the preferences change, so the target charge is
@@ -366,7 +381,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # nudged target in between and send it back as the real one
         async with self._prefs_lock:
             current = describe_preferences(
-                _schedules_of(_ev_device(await self._async_read_preferences()))
+                _schedules_of(
+                    _checked_vehicle(
+                        await self._async_read_preferences(), expected_vehicle_id
+                    )
+                )
             )
             # Nothing to re-plan: writing defaults would create settings the
             # owner never chose
@@ -378,11 +397,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             nudge = target - 5 if target - 5 >= 10 else target + 5
             # Only the target is given: each write keeps the ready-by time E.ON holds
             await self._async_write_preferences(
-                nudge, None, False
+                nudge, None, False, expected_vehicle_id
             )  # pragma: no mutate: None and False are both falsy
             try:
                 result = await self._async_write_preferences(
-                    target, None, False
+                    target, None, False, expected_vehicle_id
                 )  # pragma: no mutate: None and False are both falsy
             except HomeAssistantError as err:
                 raise HomeAssistantError(
@@ -548,6 +567,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         device_id: str | None,
         previous: list[dict[str, Any]],
         announce: bool,
+        *,
+        expected_vehicle_id: str | None = None,
     ) -> dict[str, Any]:
         """Read back what was just written; show it, announce it, or raise.
 
@@ -563,7 +584,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         for attempt in range(2):
             if attempt:
                 await asyncio.sleep(CONFIRM_RETRY_DELAY)
-            ev = _ev_device(await self._async_read_preferences())
+            ev = _checked_vehicle(
+                await self._async_read_preferences(), expected_vehicle_id
+            )
             schedules = _schedules_of(ev)
             if normalise_schedules(schedules) == expected:
                 break
@@ -1036,6 +1059,17 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
         ),
         {},
     )
+
+
+def _checked_vehicle(data: dict[str, Any], expected: str | None) -> dict[str, Any]:
+    """Return the freshly linked vehicle, enforcing an optional action target."""
+    ev = _ev_device(data)
+    if expected is not None and ev.get("id") != expected:
+        found = ev.get("name") or ev.get("id") or "no vehicle"
+        raise HomeAssistantError(
+            f"Expected vehicle {expected}; E.ON currently reports {found}"
+        )
+    return ev
 
 
 def _reading(value: Any) -> float | None:

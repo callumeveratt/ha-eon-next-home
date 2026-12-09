@@ -25,6 +25,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from .account import EonNextAccountCoordinator
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
+    ATTR_EXPECTED_VEHICLE_ID,
     ATTR_READY_BY,
     ATTR_TARGET_CHARGE,
     ATTR_WAIT_FOR_PLAN,
@@ -64,6 +65,7 @@ SET_CHARGE_PREFERENCES_SCHEMA = vol.All(
     vol.Schema(
         {
             vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+            vol.Optional(ATTR_EXPECTED_VEHICLE_ID): vol.All(str, vol.Length(min=1)),
             vol.Optional(ATTR_TARGET_CHARGE): vol.All(
                 vol.Coerce(int), vol.Range(min=10, max=100), _in_steps_of_5
             ),
@@ -76,6 +78,7 @@ SET_CHARGE_PREFERENCES_SCHEMA = vol.All(
 REPLAN_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
+        vol.Optional(ATTR_EXPECTED_VEHICLE_ID): vol.All(str, vol.Length(min=1)),
         vol.Optional(ATTR_WAIT_FOR_PLAN, default=False): cv.boolean,
     }
 )
@@ -99,6 +102,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         async def write() -> dict[str, Any]:
             held = await coordinator.async_set_charge_preferences(
                 target_soc=call.data.get(ATTR_TARGET_CHARGE),
+                expected_vehicle_id=call.data.get(ATTR_EXPECTED_VEHICLE_ID),
                 ready_by=ready_by.strftime("%H:%M") if ready_by else None,
             )
             # E.ON re-plans after a change; pick the new slots up
@@ -109,7 +113,13 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async def _replan(call: ServiceCall) -> ServiceResponse:
         coordinator = _coordinator_for(hass, call)
-        return await _with_plan(coordinator, call, coordinator.async_replan)
+
+        async def write() -> dict[str, Any]:
+            return await coordinator.async_replan(
+                call.data.get(ATTR_EXPECTED_VEHICLE_ID)
+            )
+
+        return await _with_plan(coordinator, call, write)
 
     hass.services.async_register(
         DOMAIN,
@@ -145,7 +155,7 @@ async def _with_plan(
         return await write()
     # The car the plan is for: if E.ON switches car while waiting, the new
     # car's plan can't be compared with this one's
-    device_id = coordinator.device_id
+    device_id = call.data.get(ATTR_EXPECTED_VEHICLE_ID) or coordinator.device_id
     before: list[dict[str, Any]] | None
     compared = True
     try:

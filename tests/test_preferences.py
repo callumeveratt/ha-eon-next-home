@@ -86,6 +86,57 @@ def _sent(mutate):
     return out
 
 
+async def test_guard_pins_write_to_fresh_vehicle(make_coord):
+    coord = _coord_with(make_coord, _week(), dev_id="old")
+    before = _held(_week(), "intended")
+    after = _held(_week(soc=85), "intended")
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(side_effect=[before, after])
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+    ):
+        await coord.async_set_charge_preferences(
+            target_soc=85, expected_vehicle_id="intended"
+        )
+    assert mutate.await_args.args[1]["input"]["deviceId"] == "intended"
+
+
+async def test_guard_rejects_other_vehicle_before_write(make_coord):
+    coord = _coord_with(make_coord, _week())
+    with (
+        patch.object(
+            coord,
+            "async_graphql_query",
+            AsyncMock(return_value=_held(_week(), "other")),
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(HomeAssistantError, match="currently reports My EV"),
+    ):
+        await coord.async_set_charge_preferences(
+            target_soc=85, expected_vehicle_id="DEV1"
+        )
+    mutate.assert_not_awaited()
+
+
+async def test_replan_guard_checks_again_before_restore(make_coord):
+    coord = _coord_with(make_coord, _week())
+    original = _held(_week())
+    nudged = _held(_week(soc=95))
+    switched = _held(_week(soc=95), "other")
+    with (
+        patch.object(
+            coord,
+            "async_graphql_query",
+            AsyncMock(side_effect=[original, original, nudged, switched]),
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(HomeAssistantError, match="left at 95%"),
+    ):
+        await coord.async_replan(expected_vehicle_id="DEV1")
+    assert _sent(mutate) == [("04:00", 95)]
+
+
 # ── Comparing schedules ────────────────────────────────────────────────────────
 
 
@@ -731,7 +782,7 @@ async def test_overlapping_writes_take_turns(hass, make_coord) -> None:
         await asyncio.sleep(0)
         return _held(_week(f"{held['time']}:00", float(held["max"])))
 
-    async def write(ready_by, target_soc):
+    async def write(ready_by, target_soc, device_id):
         await asyncio.sleep(0)
         held.update(time=ready_by, max=target_soc)
 
@@ -970,7 +1021,7 @@ async def test_set_charge_preferences_action(hass, actions) -> None:
         return_response=True,
     )
     coordinator.async_set_charge_preferences.assert_awaited_once_with(
-        target_soc=100, ready_by="04:00"
+        target_soc=100, ready_by="04:00", expected_vehicle_id=None
     )
     coordinator.async_request_refresh.assert_awaited_once()
     assert response == {
@@ -984,13 +1035,13 @@ async def test_set_charge_preferences_action(hass, actions) -> None:
         DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"ready_by": "06:15"}, blocking=True
     )
     coordinator.async_set_charge_preferences.assert_awaited_with(
-        target_soc=None, ready_by="06:15"
+        target_soc=None, ready_by="06:15", expected_vehicle_id=None
     )
     await hass.services.async_call(
         DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"target_charge": 80}, blocking=True
     )
     coordinator.async_set_charge_preferences.assert_awaited_with(
-        target_soc=80, ready_by=None
+        target_soc=80, ready_by=None, expected_vehicle_id=None
     )
 
 
@@ -1026,7 +1077,7 @@ async def test_set_charge_preferences_accepts_the_ends_of_the_range(
         DOMAIN, SERVICE_SET_CHARGE_PREFERENCES, {"target_charge": value}, blocking=True
     )
     coordinator.async_set_charge_preferences.assert_awaited_once_with(
-        target_soc=value, ready_by=None
+        target_soc=value, ready_by=None, expected_vehicle_id=None
     )
 
 
@@ -1035,7 +1086,7 @@ async def test_replan_action(hass, actions) -> None:
     response = await hass.services.async_call(
         DOMAIN, SERVICE_REPLAN, {}, blocking=True, return_response=True
     )
-    coordinator.async_replan.assert_awaited_once_with()
+    coordinator.async_replan.assert_awaited_once_with(None)
     assert response == {
         "target_charge": 80,
         "ready_by": "07:00",
@@ -1045,6 +1096,26 @@ async def test_replan_action(hass, actions) -> None:
         await hass.services.async_call(
             DOMAIN, SERVICE_REPLAN, {"target_charge": 80}, blocking=True
         )
+
+
+async def test_actions_forward_the_saved_vehicle_id(hass, actions) -> None:
+    coordinator = _loaded(hass, "E1")["E1"]
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_CHARGE_PREFERENCES,
+        {"expected_vehicle_id": "car", "target_charge": 80},
+        blocking=True,
+    )
+    coordinator.async_set_charge_preferences.assert_awaited_once_with(
+        expected_vehicle_id="car", target_soc=80, ready_by=None
+    )
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_REPLAN,
+        {"expected_vehicle_id": "car"},
+        blocking=True,
+    )
+    coordinator.async_replan.assert_awaited_once_with("car")
 
 
 async def test_actions_pick_the_named_account(hass, actions) -> None:
@@ -1109,7 +1180,7 @@ async def test_replan_keeps_other_writes_out_until_it_is_done(hass, make_coord) 
         await asyncio.sleep(0)
         return _held(_week(f"{held['time']}:00", float(held["max"])))
 
-    async def write(ready_by, target_soc):
+    async def write(ready_by, target_soc, device_id):
         await asyncio.sleep(0)
         held.update(time=ready_by, max=target_soc)
         sent.append((ready_by, target_soc))

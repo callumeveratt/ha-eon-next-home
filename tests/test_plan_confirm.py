@@ -643,7 +643,7 @@ async def test_set_charge_preferences_can_wait_for_the_plan(hass, actions) -> No
     )
     coordinator.polled_plan.assert_not_called()
     coordinator.async_set_charge_preferences.assert_awaited_once_with(
-        target_soc=80, ready_by=None
+        target_soc=80, ready_by=None, expected_vehicle_id=None
     )
 
 

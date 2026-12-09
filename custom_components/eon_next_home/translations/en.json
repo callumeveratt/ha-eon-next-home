@@ -75,6 +75,10 @@
       "name": "Set charge preferences",
       "description": "Sets the EV's target charge, ready-by time or both in one go, then checks E.ON Next kept them. A value you leave out is kept as E.ON Next holds it now.",
       "fields": {
+        "expected_vehicle_id": {
+          "name": "Expected vehicle ID",
+          "description": "Optional. Copy the vehicle_id attribute from the Vehicle sensor for the intended car."
+        },
         "config_entry_id": {
           "name": "E.ON Next account",
           "description": "Only needed if more than one E.ON Next account is set up."
@@ -97,6 +101,10 @@
       "name": "Re-plan charging",
       "description": "Asks E.ON Next to plan the charging again, by moving the target charge 5% and straight back. Use it when E.ON's planned slots don't line up with the ready-by time.",
       "fields": {
+        "expected_vehicle_id": {
+          "name": "Expected vehicle ID",
+          "description": "Optional. Copy the vehicle_id attribute from the Vehicle sensor for the intended car."
+        },
         "config_entry_id": {
           "name": "E.ON Next account",
           "description": "Only needed if more than one E.ON Next account is set up."
