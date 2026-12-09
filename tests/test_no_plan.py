@@ -487,7 +487,8 @@ async def test_setup_creates_the_ev_sensors_with_the_ev_coordinator(
         account=None,
     )
     added = []
-    await bs.async_setup_entry(hass, SimpleNamespace(entry_id="E1", options={}), added.extend)
+    entry = SimpleNamespace(entry_id="E1", options={})
+    await bs.async_setup_entry(hass, entry, added.extend)
     kinds = [type(e) for e in added]
     for kind in (
         bs.EonNextSlotActiveBinarySensor,
@@ -498,4 +499,9 @@ async def test_setup_creates_the_ev_sensors_with_the_ev_coordinator(
         assert kinds.count(kind) == 1, kind
     assert bs.EonNextEVBinarySensor in kinds
     assert all(e.coordinator is ev for e in added)
+    assert bs.ScheduledWithoutPower not in kinds
+    added.clear()
+    entry.options[bs.CONF_CHARGER_POWER] = "sensor.charger_power"
+    await bs.async_setup_entry(hass, entry, added.extend)
+    assert sum(isinstance(e, bs.ScheduledWithoutPower) for e in added) == 1
     assert all(getattr(e, "entity_description", True) is not None for e in added)
