@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
@@ -13,16 +14,22 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntityDescription,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.const import UnitOfPower
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.helpers.event import (
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+)
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import PowerConverter
 
 from .account import EonNextAccountCoordinator
 from .const import (
     ATTRIBUTION,
+    CONF_CHARGER_POWER,
     DOMAIN,
     NO_PLAN_GRACE_MINUTES,
     READINGS_STALE_HOURS,
@@ -145,6 +152,8 @@ async def async_setup_entry(
             EonNextEVBinarySensor(data.ev, description)
             for description in BINARY_SENSOR_DESCRIPTIONS
         ]
+        if power_entity := entry.options.get(CONF_CHARGER_POWER):
+            entities.append(ScheduledWithoutPower(data.ev, power_entity))
         entities.append(EonNextSlotActiveBinarySensor(data.ev))
         entities.append(EonNextPlanLateBinarySensor(data.ev))
         entities.append(EonNextNoPlanBinarySensor(data.ev))
@@ -328,6 +337,91 @@ class EonNextSlotActiveBinarySensor(
             self._unsub_boundary()
             self._unsub_boundary = None
         await super().async_will_remove_from_hass()
+
+
+class ScheduledWithoutPower(EonNextSlotActiveBinarySensor):
+    """Watch driveway power while the linked vehicle has a scheduled slot."""
+
+    _attr_name = "Scheduled charging without power"
+    _attr_device_class = BinarySensorDeviceClass.PROBLEM
+
+    def __init__(self, coordinator: EonNextEVCoordinator, power_entity: str) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.account_number}_scheduled_without_power"
+        self._power_entity = power_entity
+        self._low_since: datetime | None = None
+        self._slot: tuple[str | None, datetime] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_track_state_change_event(
+                self.hass, [self._power_entity], self._power_changed
+            )
+        )
+        await super().async_added_to_hass()
+
+    @callback
+    def _power_changed(self, event: Event) -> None:
+        self._handle_coordinator_update()
+
+    @callback
+    def _boundary_hit(self, now: datetime) -> None:
+        self._unsub_boundary = None
+        self._handle_coordinator_update()
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._attr_is_on
+
+    def _watts(self, now: datetime) -> float | None:
+        state = self.hass.states.get(self._power_entity)
+        if not state or now - state.last_reported >= timedelta(minutes=15):
+            return None
+        unit = state.attributes.get("unit_of_measurement")
+        if unit not in PowerConverter.VALID_UNITS:
+            return None
+        try:
+            watts = PowerConverter.convert(float(state.state), unit, UnitOfPower.WATT)
+        except ValueError:
+            return None
+        return watts if isfinite(watts) and watts >= 0 else None
+
+    def _schedule_next_boundary(self) -> None:
+        if self._unsub_boundary:
+            self._unsub_boundary()
+            self._unsub_boundary = None
+        now = dt_util.utcnow()
+        slots = self._slots()
+        times = [t for pair in slots for t in pair if t > now]
+        start = next((s for s, e in slots if s <= now < e), None)
+        slot = (_ev_device(self.coordinator.data).get("id"), start) if start else None
+        if self._slot != slot:
+            self._low_since = None
+        self._slot = slot
+        watts = self._watts(now) if slot else None
+        self._attr_is_on = False
+        if (
+            not self.coordinator.data
+            or not self.coordinator.last_update_success
+            or (slot and watts is None)
+        ):
+            self._attr_is_on = None
+            self._low_since = None
+        elif slot and watts is not None and watts < 100:
+            self._low_since = self._low_since or now
+            deadline = self._low_since + timedelta(minutes=5)
+            self._attr_is_on = now >= deadline
+            if deadline > now:
+                times.append(deadline)
+        else:
+            self._low_since = None
+        if slot:
+            # Re-evaluate freshness even if the meter only repeats the same value.
+            times.append(now + timedelta(minutes=1))
+        if times:
+            self._unsub_boundary = async_track_point_in_utc_time(
+                self.hass, self._boundary_hit, min(times)
+            )
 
 
 class EonNextPlanLateBinarySensor(

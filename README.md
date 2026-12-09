@@ -105,6 +105,14 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Off-Peak | On the electricity meter, on during the tariff's cheapest window (e.g. 00:00–06:00 on Next Drive). Only created on tariffs with a cheaper off-peak rate |
 | Cheap Rate | On the electricity meter, on whenever the whole home is on the off-peak rate: in the off-peak window, or while one of E.ON's smart-charging slots is running. On [Next Drive Smart](https://www.eonnext.com/tariffs/next-drive/smart) E.ON bills the whole home at the off-peak rate during its smart-charging slots, day or night; boost charging is billed at the normal rate, so boost slots don't count. Attribute `reason` (`off_peak`, `smart_charge_slot` or none). Only created on tariffs with a cheaper off-peak rate |
 
+### Scheduled charging without power
+
+Select a charger power sensor in the integration options to enable this problem sensor.
+During a planned slot it turns on after five continuous minutes below 100 W. It clears
+when power returns or the slot ends. Missing, invalid or more than 15-minute-old power
+readings give an unknown result during the slot and restart the grace period. Choose a
+sensor measuring power drawn by the charger and reporting at least every 15 minutes.
+
 ### 🔘 Switches
 
 | Entity | Description |

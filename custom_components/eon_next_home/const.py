@@ -22,6 +22,7 @@ CONF_STATISTICS_VERSION = "statistics_version"
 CONF_BACKFILL_PROGRESS = "backfill_progress"
 
 # Polling interval — configurable via the integration's options flow
+CONF_CHARGER_POWER = "charger_power_entity"
 CONF_SCAN_INTERVAL = "scan_interval"
 DEFAULT_SCAN_INTERVAL = 15  # minutes
 MIN_SCAN_INTERVAL = 2  # hard floor — below this risks rate-limiting

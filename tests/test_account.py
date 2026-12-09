@@ -448,7 +448,7 @@ def _hass_data(account):
 async def test_setup_adds_the_account_entities(hass, with_account) -> None:
     account = _coordinator(copy.deepcopy(PARSED)) if with_account else None
     hass.data.setdefault(DOMAIN, {})["E1"] = _hass_data(account)
-    entry = SimpleNamespace(entry_id="E1")
+    entry = SimpleNamespace(entry_id="E1", options={})
     added = []
     await sn.async_setup_entry(hass, entry, added.extend)
     await bs.async_setup_entry(hass, entry, added.extend)

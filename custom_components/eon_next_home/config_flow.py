@@ -14,6 +14,8 @@ from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -23,6 +25,7 @@ from .auth import InvalidAuthError, async_get_account_numbers, async_obtain_toke
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_ADAPTIVE_POLLING,
+    CONF_CHARGER_POWER,
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
@@ -237,6 +240,16 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
                         CONF_SCAN_INTERVAL,
                         default=current_interval,
                     ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
+                    vol.Optional(
+                        CONF_CHARGER_POWER,
+                        description={
+                            "suggested_value": self.config_entry.options.get(
+                                CONF_CHARGER_POWER
+                            )
+                        },
+                    ): EntitySelector(
+                        EntitySelectorConfig(domain="sensor", device_class="power")
+                    ),
                     vol.Required(CONF_ADAPTIVE_POLLING, default=current_adaptive): bool,
                 }
             ),

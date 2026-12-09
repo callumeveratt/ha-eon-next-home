@@ -51,6 +51,7 @@
         "title": "E.ON Next Home Options",
         "description": "⚠️ Setting the scan interval too low may cause E.ON Next to rate-limit or block your account. 15 minutes is recommended.",
         "data": {
+          "charger_power_entity": "Charger power sensor (optional)",
           "scan_interval": "Scan interval (minutes)",
           "adaptive_polling": "Adaptive polling"
         },

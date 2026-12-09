@@ -487,7 +487,7 @@ async def test_setup_creates_the_ev_sensors_with_the_ev_coordinator(
         account=None,
     )
     added = []
-    await bs.async_setup_entry(hass, SimpleNamespace(entry_id="E1"), added.extend)
+    await bs.async_setup_entry(hass, SimpleNamespace(entry_id="E1", options={}), added.extend)
     kinds = [type(e) for e in added]
     for kind in (
         bs.EonNextSlotActiveBinarySensor,
