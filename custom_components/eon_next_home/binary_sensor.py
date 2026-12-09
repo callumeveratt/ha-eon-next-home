@@ -309,11 +309,14 @@ class EonNextSlotActiveBinarySensor(
             self._unsub_boundary()
             self._unsub_boundary = None
         now = dt_util.utcnow()
-        times = [t for pair in self._slots() for t in pair if t > now]
+        times = self._boundary_times(now)
         if times and self.hass:
             self._unsub_boundary = async_track_point_in_utc_time(
                 self.hass, self._boundary_hit, min(times)
             )
+
+    def _boundary_times(self, now: datetime) -> list[datetime]:
+        return [t for pair in self._slots() for t in pair if t > now]
 
     @callback
     def _boundary_hit(self, _now: Any) -> None:
@@ -386,15 +389,23 @@ class ScheduledWithoutPower(EonNextSlotActiveBinarySensor):
             return None
         return watts if isfinite(watts) and watts >= 0 else None
 
-    def _schedule_next_boundary(self) -> None:
-        if self._unsub_boundary:
-            self._unsub_boundary()
-            self._unsub_boundary = None
-        now = dt_util.utcnow()
+    def _boundary_times(self, now: datetime) -> list[datetime]:
         slots = self._slots()
         times = [t for pair in slots for t in pair if t > now]
         start = next((s for s, e in slots if s <= now < e), None)
         slot = (_ev_device(self.coordinator.data).get("id"), start) if start else None
+        deadline = self._update_problem(now, slot)
+        if deadline:
+            times.append(deadline)
+        if slot:
+            # Re-evaluate freshness even if the meter only repeats the same value.
+            times.append(now + timedelta(minutes=1))
+        return times
+
+    def _update_problem(
+        self, now: datetime, slot: tuple[str | None, datetime] | None
+    ) -> datetime | None:
+        """Set the diagnostic state and return any pending grace deadline."""
         if self._slot != slot:
             self._low_since = None
         self._slot = slot
@@ -412,16 +423,10 @@ class ScheduledWithoutPower(EonNextSlotActiveBinarySensor):
             deadline = self._low_since + timedelta(minutes=5)
             self._attr_is_on = now >= deadline
             if deadline > now:
-                times.append(deadline)
+                return deadline
         else:
             self._low_since = None
-        if slot:
-            # Re-evaluate freshness even if the meter only repeats the same value.
-            times.append(now + timedelta(minutes=1))
-        if times:
-            self._unsub_boundary = async_track_point_in_utc_time(
-                self.hass, self._boundary_hit, min(times)
-            )
+        return None
 
 
 class EonNextPlanLateBinarySensor(
