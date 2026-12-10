@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import sqlite3
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -37,6 +40,10 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_BACKFILL_PROGRESS,
+    CONF_INTERVAL_HOURLY_RECOVERY_PROGRESS,
+    CONF_INTERVAL_HOURLY_RECOVERY_VERSION,
+    CONF_INTERVAL_RECOVERY_PROGRESS,
+    CONF_INTERVAL_RECOVERY_VERSION,
     CONF_STATISTICS_VERSION,
     CONSUMPTION_BACKFILL_DAYS,
     CONSUMPTION_OVERLAP_DAYS,
@@ -44,7 +51,10 @@ from .const import (
     CONSUMPTION_SCAN_INTERVAL,
     DOMAIN,
     GATEWAY_TIMEOUT_STATUSES,
+    INTERVAL_RECOVERY_VERSION,
     ISSUE_TARIFF_ENDING,
+    MAX_GAP_RECOVERY_QUERIES,
+    MAX_RECOVERABLE_GAP_HOURS,
     MEASUREMENT_FILTERS,
     MEASUREMENTS_CHUNK_DAYS,
     MEASUREMENTS_MIN_SPLIT_HOURS,
@@ -53,10 +63,15 @@ from .const import (
     QUERY_MEASUREMENTS,
     QUERY_TARIFFS,
     STATISTICS_VERSION,
+    STORAGE_BOTH,
+    STORAGE_HALF_HOURLY,
+    STORAGE_HOURLY,
     TARIFF_ENDING_WARNING_DAYS,
     TARIFF_SCAN_INTERVAL,
+    consumption_storage_mode,
 )
 from .coordinator import RATE_LIMIT_ERROR, EonNextEVCoordinator, RidesOutBlips
+from .intervals import IntervalStore
 
 if TYPE_CHECKING:
     from .account import EonNextAccountCoordinator
@@ -391,19 +406,30 @@ def _parse_reading(node: dict[str, Any]) -> Reading | None:
         node.get("endAt")
         or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
     )
-    if not start or not end or node.get("value") is None:
+    if not start or not end or start.tzinfo is None or end.tzinfo is None:
         return None
-    cost = next(
-        (
-            float(s["costInclTax"]["estimatedAmount"]) / 100
-            for s in (node.get("metaData") or {}).get("statistics") or []
-            if s.get("type") == "CONSUMPTION_COST" and s.get("costInclTax")
-        ),
-        None,
-    )
-    return Reading(
-        dt_util.as_utc(start), dt_util.as_utc(end), float(node["value"]), cost
-    )
+    start, end = dt_util.as_utc(start), dt_util.as_utc(end)
+    if end - start != timedelta(minutes=30):
+        return None
+    try:
+        kwh = float(node["value"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(kwh):
+        return None
+    cost = None
+    for statistic in (node.get("metaData") or {}).get("statistics") or []:
+        if statistic.get("type") != "CONSUMPTION_COST":
+            continue
+        amount = (statistic.get("costInclTax") or {}).get("estimatedAmount")
+        try:
+            candidate = float(amount) / 100
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(candidate):
+            cost = candidate
+            break
+    return Reading(start, end, kwh, cost)
 
 
 @dataclass
@@ -523,6 +549,15 @@ class EonNextConsumptionCoordinator(
         self._tariffs = tariffs
         self.account_number = ev.account_number
         self._import_lock = asyncio.Lock()
+        mode = consumption_storage_mode(entry.options)
+        self.hourly_statistics = mode in (STORAGE_HOURLY, STORAGE_BOTH)
+        # No store object means no database reads, schema creation or extra
+        # history walk in the default mode. Retained files are left untouched.
+        self.intervals = (
+            IntervalStore(hass, entry.entry_id)
+            if mode in (STORAGE_HALF_HOURLY, STORAGE_BOTH)
+            else None
+        )
         # The latest whole day of readings per fuel, for the previous day sensors
         self.previous_day: dict[str, DayTotal] = {}
         # Whether the last import failed, even if a rate limit was ridden out
@@ -548,6 +583,12 @@ class EonNextConsumptionCoordinator(
             try:
                 for fuel in self.fuels:
                     latest[fuel] = await self._async_import_fuel(fuel, full)
+            except (OSError, sqlite3.Error) as err:
+                # Local persistence errors must never look like a successful
+                # rate-limited poll; keep repair cursors pending for retry.
+                self.import_failed = True
+                self.update_interval = timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
+                raise UpdateFailed("Unable to persist supplier intervals") from err
             except UpdateFailed as err:
                 # Progress is saved a week at a time, so an hour from now the
                 # import carries on from where it stopped rather than waiting
@@ -564,7 +605,8 @@ class EonNextConsumptionCoordinator(
             self.update_interval = timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
             self.import_failed = False
             self._note_good_poll()
-            if full:
+            # Half-hour imports cannot certify an hourly migration was done.
+            if full and self.hourly_statistics:
                 data = {**self._entry.data, CONF_STATISTICS_VERSION: STATISTICS_VERSION}
                 data.pop(CONF_BACKFILL_PROGRESS, None)
                 self.hass.config_entries.async_update_entry(self._entry, data=data)
@@ -588,13 +630,149 @@ class EonNextConsumptionCoordinator(
         consumption_id = statistic_id(self.account_number, fuel, "consumption")
         cost_id = statistic_id(self.account_number, fuel, "cost")
         now = dt_util.utcnow()
+        repair_history = (
+            self.intervals is not None
+            and fuel == "electricity"
+            and (
+                self._entry.data.get(CONF_INTERVAL_RECOVERY_VERSION, 0)
+                < INTERVAL_RECOVERY_VERSION
+                or (
+                    self.hourly_statistics
+                    and self._entry.data.get(CONF_INTERVAL_HOURLY_RECOVERY_VERSION, 0)
+                    < INTERVAL_RECOVERY_VERSION
+                )
+            )
+        )
+        # A completed Half-hour only repair cannot certify old recorder sums.
+        # Separate cursors also make switching modes during a repair safe.
+        recovery_progress_key = (
+            CONF_INTERVAL_HOURLY_RECOVERY_PROGRESS
+            if self.hourly_statistics
+            else CONF_INTERVAL_RECOVERY_PROGRESS
+        )
 
+        fetch_from, bases = await self._async_import_start(
+            fuel,
+            full,
+            now,
+            consumption_id=consumption_id,
+            cost_id=cost_id,
+            repair_history=repair_history,
+            recovery_progress_key=recovery_progress_key,
+        )
+
+        sums = {
+            consumption_id: bases.get(consumption_id, 0.0),
+            cost_id: bases.get(cost_id, 0.0),
+        }
+        latest: datetime | None = None
+        total = uncosted = 0
+        days: dict[date, DayTotal] = {}
+        async for window_end, readings in self._async_iter_readings(
+            fuel, fetch_from, now
+        ):
+            total += len(readings)
+            uncosted += sum(r.cost is None for r in readings)
+            _tally_days(days, readings)
+            if self.intervals is not None:
+                await self.intervals.async_upsert(fuel, readings, window_end)
+            if readings:
+                if self.hourly_statistics:
+                    self._write_statistics(
+                        fuel, readings, sums, consumption_id, cost_id
+                    )
+                    if repair_history:
+                        # These writes are queued. Persist them before the
+                        # repair cursor can advance or a resumed import can
+                        # read its cumulative base from recorder.
+                        await get_instance(self.hass).async_block_till_done()
+                batch_end = max(r.end for r in readings)
+                latest = batch_end if latest is None else max(latest, batch_end)
+            if repair_history:
+                self.hass.config_entries.async_update_entry(
+                    self._entry,
+                    data={
+                        **self._entry.data,
+                        recovery_progress_key: _floor_hour(window_end).isoformat(),
+                    },
+                )
+            if full and self.hourly_statistics:
+                # Floor to the hour so a resumed run re-fetches any partial hour
+                self._save_backfill_progress(fuel, _floor_hour(window_end))
+
+        if self.intervals is not None:
+            await self.intervals.async_complete(fuel, now)
+        if repair_history:
+            data = {
+                **self._entry.data,
+                CONF_INTERVAL_RECOVERY_VERSION: INTERVAL_RECOVERY_VERSION,
+            }
+            data.pop(recovery_progress_key, None)
+            if self.hourly_statistics:
+                data[CONF_INTERVAL_HOURLY_RECOVERY_VERSION] = INTERVAL_RECOVERY_VERSION
+                data.pop(CONF_INTERVAL_RECOVERY_PROGRESS, None)
+            self.hass.config_entries.async_update_entry(self._entry, data=data)
+        if uncosted:
+            _LOGGER.warning(
+                "E.ON Next returned %d of %d %s half-hours without a cost; "
+                "they are imported with no cost",
+                uncosted,
+                total,
+                fuel,
+            )
+        # Each import re-reads the last few days, so the latest whole day is
+        # always among these readings. If nothing came back, keep the last one
+        if previous_day := _latest_complete_day(days):
+            self.previous_day[fuel] = previous_day
+        if fuel == "electricity" and self.intervals is not None:
+            status = await self.intervals.async_status(fuel)
+            return (
+                dt_util.parse_datetime(status["readings_through"])
+                if status.get("readings_through")
+                else None
+            )
+        if latest is None:
+            return self.data.get(fuel) if self.data else None
+        return latest
+
+    async def _async_import_start(
+        self,
+        fuel: str,
+        full: bool,
+        now: datetime,
+        *,
+        consumption_id: str,
+        cost_id: str,
+        repair_history: bool,
+        recovery_progress_key: str,
+    ) -> tuple[datetime, dict[str, float]]:
+        """Choose the earliest required recorder/store/repair cursor and its base.
+
+        Kept separate from batch persistence so each mode's cursor rules can
+        be reviewed without obscuring the commit-before-checkpoint ordering.
+        """
         resume_from = None  # pragma: no mutate: None and "" are both falsy
         if full:
             saved = (self._entry.data.get(CONF_BACKFILL_PROGRESS) or {}).get(fuel)
             resume_from = dt_util.parse_datetime(saved) if saved else None
 
-        if resume_from:
+        if not self.hourly_statistics:
+            # Recorder is not a cursor for the independent half-hour store.
+            status = await self.intervals.async_status(fuel)
+            cursor = (
+                status.get("readings_through")
+                if status.get("complete")
+                else status.get("cursor")
+            ) or status.get("cursor")
+            fetch_from = (
+                dt_util.parse_datetime(cursor)
+                - timedelta(days=CONSUMPTION_OVERLAP_DAYS)
+                if cursor
+                else now - timedelta(days=CONSUMPTION_BACKFILL_DAYS)
+            )
+            fetch_from = _floor_hour(fetch_from)
+            bases = {}
+        elif resume_from:
             fetch_from = resume_from
             bases = await self._async_sums_before(fetch_from, {consumption_id, cost_id})
             _LOGGER.info("Resuming E.ON Next %s backfill from %s", fuel, fetch_from)
@@ -619,42 +797,64 @@ class EonNextConsumptionCoordinator(
                     "Backfilling E.ON Next %s readings; this can take a minute", fuel
                 )
 
-        sums = {
-            consumption_id: bases.get(consumption_id, 0.0),
-            cost_id: bases.get(cost_id, 0.0),
-        }
-        latest: datetime | None = None
-        total = uncosted = 0
-        days: dict[date, DayTotal] = {}
-        async for window_end, readings in self._async_iter_readings(
-            fuel, fetch_from, now
-        ):
-            total += len(readings)
-            uncosted += sum(r.cost is None for r in readings)
-            _tally_days(days, readings)
-            if readings:
-                self._write_statistics(fuel, readings, sums, consumption_id, cost_id)
-                batch_end = max(r.end for r in readings)
-                latest = batch_end if latest is None else max(latest, batch_end)
-            if full:
-                # Floor to the hour so a resumed run re-fetches any partial hour
-                self._save_backfill_progress(fuel, _floor_hour(window_end))
+        # The optional store needs its own initial history, even when recorder
+        # already has data. Hourly-only imports retain the upstream cursor.
+        if self.intervals is not None:
+            status = await self.intervals.async_status(fuel)
+            # Recorder may have continued for weeks in Hourly only while
+            # this store was paused. Its own watermark must close that gap,
+            # rather than trusting recorder's much newer three-day overlap.
+            cursor = (
+                status.get("readings_through")
+                if status.get("complete")
+                else status.get("cursor")
+            ) or status.get("cursor")
+            if cursor:
+                store_start = dt_util.parse_datetime(cursor)
+                if status.get("complete"):
+                    store_start -= timedelta(days=CONSUMPTION_OVERLAP_DAYS)
+            else:
+                store_start = (now - timedelta(days=CONSUMPTION_BACKFILL_DAYS)).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+            if store_start < fetch_from:
+                fetch_from = _floor_hour(store_start)
+                bases = (
+                    await self._async_sums_before(fetch_from, {consumption_id, cost_id})
+                    if self.hourly_statistics
+                    else {}
+                )
 
-        if uncosted:
-            _LOGGER.warning(
-                "E.ON Next returned %d of %d %s half-hours without a cost; "
-                "they are imported with no cost",
-                uncosted,
-                total,
-                fuel,
-            )
-        # Each import re-reads the last few days, so the latest whole day is
-        # always among these readings. If nothing came back, keep the last one
-        if previous_day := _latest_complete_day(days):
-            self.previous_day[fuel] = previous_day
-        if latest is None:
-            return self.data.get(fuel) if self.data else None
-        return latest
+        if repair_history:
+            # Existing interval stores can contain an October DST gap far
+            # outside the normal overlap. Replay once, with a separate resumable
+            # cursor, so Both also corrects subsequent recorder cumulative sums.
+            saved = self._entry.data.get(recovery_progress_key)
+            repair_from = dt_util.parse_datetime(saved) if saved else None
+            repair_from = repair_from or (
+                now - timedelta(days=CONSUMPTION_BACKFILL_DAYS)
+            ).replace(hour=0, minute=0, second=0, microsecond=0)
+            if repair_from < fetch_from:
+                fetch_from = _floor_hour(repair_from)
+                bases = (
+                    await self._async_sums_before(fetch_from, {consumption_id, cost_id})
+                    if self.hourly_statistics
+                    else {}
+                )
+
+        return fetch_from, bases
+
+    async def async_reconcile_day(self, day: date) -> None:
+        """Re-read one selected local day, without writing hourly statistics."""
+        if self.intervals is None:
+            raise UpdateFailed("Half-hour storage is disabled")
+        start = dt_util.as_utc(dt_util.start_of_local_day(day))
+        end = dt_util.as_utc(dt_util.start_of_local_day(day + timedelta(days=1)))
+        async with self._import_lock:
+            async for _window_end, readings in self._async_iter_readings(
+                "electricity", start, end
+            ):
+                await self.intervals.async_upsert("electricity", readings, None)
 
     def _write_statistics(
         self,
@@ -759,18 +959,73 @@ class EonNextConsumptionCoordinator(
             for property_id, first in firsts.items():
                 if first >= chunk_end:
                     continue
+                recover_gaps = fuel == "electricity" and self.intervals is not None
+                # One adjacent half-hour brackets a hole at a weekly boundary.
+                # Filter overlap before tallying/writing, so it is never counted
+                # twice. Stay inside the requested overall history window.
+                query_start = (
+                    max(start, chunk_start - timedelta(minutes=30))
+                    if recover_gaps
+                    else chunk_start
+                )
+                query_end = (
+                    min(end, chunk_end + timedelta(minutes=30))
+                    if recover_gaps
+                    else chunk_end
+                )
                 chunk = await self._async_query_split_on_timeout(
-                    property_id, fuel, chunk_start, chunk_end, MEASUREMENTS_PAGE_SIZE
+                    property_id, fuel, query_start, query_end, MEASUREMENTS_PAGE_SIZE
                 )
                 if any(r.cost is None for r in chunk):
                     chunk = await self._async_refetch_by_day(
-                        property_id, fuel, chunk_start, chunk_end
+                        property_id, fuel, query_start, query_end
                     )
+                if recover_gaps:
+                    chunk = await self._async_recover_interval_gaps(
+                        property_id, fuel, chunk
+                    )
+                    chunk = [r for r in chunk if chunk_start <= r.start < chunk_end]
                 readings += [replace(r, property_id=property_id) for r in chunk]
             yield chunk_end, readings
             chunk_start = chunk_end
             if chunk_start < end:
                 await asyncio.sleep(1)  # be gentle during a backfill
+
+    async def _async_recover_interval_gaps(
+        self, property_id: str, fuel: str, readings: list[Reading]
+    ) -> list[Reading]:
+        """Recover small internal holes without inventing supply boundaries.
+
+        E.ON can omit the repeated-hour reading from a whole-day response yet
+        return it for an exact UTC half-hour request. UTC traversal distinguishes
+        both autumn folds and never invents the spring's nonexistent local hour.
+        Only bracketed gaps of at most two hours are probed; no broad scans of
+        empty days, future data, or the period before/after a property's supply.
+        """
+        unique = {(r.start, r.end): r for r in readings}
+        ordered = sorted(unique.values(), key=lambda r: r.start)
+        attempted = 0
+        for left, right in pairwise(ordered):
+            gap = right.start - left.end
+            if not timedelta() < gap <= timedelta(hours=MAX_RECOVERABLE_GAP_HOURS):
+                continue
+            if gap % timedelta(minutes=30):
+                continue
+            missing = left.end
+            while missing < right.start and attempted < MAX_GAP_RECOVERY_QUERIES:
+                end = missing + timedelta(minutes=30)
+                attempted += 1
+                await asyncio.sleep(1)
+                recovered = await self._async_query_split_on_timeout(
+                    property_id, fuel, missing, end, 1
+                )
+                # Some endpoints include neighboring/boundary rows. Accept only
+                # the requested interval; leave a genuine absence visibly missing.
+                for reading in recovered:
+                    if reading.start == missing and reading.end == end:
+                        unique[(reading.start, reading.end)] = reading
+                missing = end
+        return sorted(unique.values(), key=lambda r: r.start)
 
     async def _async_refetch_by_day(
         self, property_id: str, fuel: str, start: datetime, end: datetime
