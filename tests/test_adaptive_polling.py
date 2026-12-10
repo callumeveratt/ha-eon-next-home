@@ -186,11 +186,24 @@ async def test_the_option_is_offered_and_saved(
     ):
         result = await hass.config_entries.options.async_init(entry.entry_id)
         schema = result["data_schema"]({})
-        assert schema == {CONF_SCAN_INTERVAL: 10, CONF_ADAPTIVE_POLLING: False}
+        assert schema == {
+            CONF_SCAN_INTERVAL: 10,
+            CONF_ADAPTIVE_POLLING: False,
+            "consumption_storage": "hourly",
+        }
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {CONF_SCAN_INTERVAL: 10, CONF_ADAPTIVE_POLLING: True}
+            result["flow_id"],
+            {
+                CONF_SCAN_INTERVAL: 10,
+                CONF_ADAPTIVE_POLLING: True,
+                "consumption_storage": "half_hourly",
+            },
         )
-    assert entry.options == {CONF_SCAN_INTERVAL: 10, CONF_ADAPTIVE_POLLING: True}
+    assert entry.options == {
+        CONF_SCAN_INTERVAL: 10,
+        CONF_ADAPTIVE_POLLING: True,
+        "consumption_storage": "half_hourly",
+    }
 
     with patch(
         "custom_components.eon_next_home.async_setup_entry",
@@ -200,4 +213,5 @@ async def test_the_option_is_offered_and_saved(
     assert result["data_schema"]({}) == {
         CONF_SCAN_INTERVAL: 10,
         CONF_ADAPTIVE_POLLING: True,
+        "consumption_storage": "half_hourly",
     }

@@ -23,6 +23,7 @@ from .auth import InvalidAuthError, async_get_account_numbers, async_obtain_toke
 from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_ADAPTIVE_POLLING,
+    CONF_CONSUMPTION_STORAGE,
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_SCAN_INTERVAL,
@@ -31,6 +32,10 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MIN_SCAN_INTERVAL,
+    STORAGE_BOTH,
+    STORAGE_HALF_HOURLY,
+    STORAGE_HOURLY,
+    consumption_storage_mode,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -238,6 +243,16 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
                         default=current_interval,
                     ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
                     vol.Required(CONF_ADAPTIVE_POLLING, default=current_adaptive): bool,
+                    vol.Required(
+                        CONF_CONSUMPTION_STORAGE,
+                        default=consumption_storage_mode(self.config_entry.options),
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[STORAGE_HOURLY, STORAGE_HALF_HOURLY, STORAGE_BOTH],
+                            mode=SelectSelectorMode.DROPDOWN,
+                            translation_key=CONF_CONSUMPTION_STORAGE,
+                        )
+                    ),
                 }
             ),
         )
