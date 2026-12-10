@@ -23,7 +23,6 @@ from custom_components.eon_next_home import coordinator as coord_mod
 from custom_components.eon_next_home.const import (
     CONF_STATISTICS_VERSION,
     CONSUMPTION_RETRY_INTERVAL,
-    CONSUMPTION_SCAN_INTERVAL,
     DOMAIN,
     STATISTICS_VERSION,
 )
@@ -321,7 +320,7 @@ async def test_a_fuel_imported_before_the_rate_limit_shows_its_new_readings(
     assert readings.data == {"electricity": later, "gas": T0}
 
 
-async def test_readings_go_back_to_daily_after_a_good_import(hass) -> None:
+async def test_readings_go_back_to_waiting_till_due_after_a_good_import(hass) -> None:
     readings = _readings(hass)
     await _readings_poll(readings, T0, {"electricity": T0, "gas": T0})
     await _readings_poll(
@@ -330,7 +329,8 @@ async def test_readings_go_back_to_daily_after_a_good_import(hass) -> None:
     await _readings_poll(
         readings, T0 + timedelta(days=1, hours=1), {"electricity": T0, "gas": T0}
     )
-    assert readings.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+    # The next day's readings are due 36 hours after T0, 11 hours from now
+    assert readings.update_interval == timedelta(hours=11)
     assert readings.import_failed is False
     # The count starts again from that import
     await _readings_poll(

@@ -149,9 +149,21 @@ TARIFF_SCAN_INTERVAL = 60  # minutes
 # Raise a repair this long before a fixed-term tariff ends, unless E.ON already
 # holds a follow-on agreement for that fuel
 TARIFF_ENDING_WARNING_DAYS = 42
-# Meter readings arrive as a daily batch 1-2 days late, so once a day is enough
-# (each HA start also runs an import).
-CONSUMPTION_SCAN_INTERVAL = 24 * 60  # minutes
+# Meter readings arrive as a daily batch, a day's worth for each fuel at a
+# time, typically 12-20 hours after the day ends for electricity and 20-36
+# hours for gas. So a fuel's next day isn't looked for until this long after
+# it ends, then is checked for every CONSUMPTION_CHECK_INTERVAL until it
+# arrives. Each HA start also runs an import.
+CONSUMPTION_READINGS_DUE_HOURS = 12
+CONSUMPTION_CHECK_INTERVAL = 2 * 60  # minutes
+# A fuel whose readings are already stale (a smart meter, DCC or consent
+# problem) or that has none yet isn't expecting them any time soon, so while
+# only such fuels are waiting the checks are this far apart
+CONSUMPTION_STALE_CHECK_INTERVAL = 6 * 60  # minutes
+# A rate-limited import keeps showing the last "readings up to" for up to
+# twice this since the last good import (see RidesOutBlips), as a day's
+# readings can turn up at any time of day
+CONSUMPTION_RIDE_OUT_INTERVAL = 24 * 60  # minutes
 # Each run re-imports this many days so late or corrected half-hours are picked up.
 CONSUMPTION_OVERLAP_DAYS = 3
 # How far back the first import looks. The API simply returns nothing before supply start.
@@ -176,8 +188,8 @@ GATEWAY_TIMEOUT_STATUSES = (502, 503, 504)
 # After a failed import, try again this soon instead of waiting a whole day
 CONSUMPTION_RETRY_INTERVAL = 60  # minutes
 
-# Readings normally arrive up to 2 days late and are imported once a day, so
-# "readings up to" can be nearly 72 hours old on a normal day. Past this,
+# Readings normally arrive up to 2 days late, so "readings up to" can be
+# nearly 72 hours old on a normal day. Past this,
 # a whole day is overdue and the "Readings Stale" binary sensor turns on (a
 # smart meter, DCC or consent problem, or the import failing)
 READINGS_STALE_HOURS = 96

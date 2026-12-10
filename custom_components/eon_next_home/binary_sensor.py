@@ -637,7 +637,7 @@ class EonNextReadingsStaleBinarySensor(
 
     It stays available while imports fail, since that is when it matters,
     and switches on at the exact moment the latest reading becomes too old
-    rather than waiting for the next daily import.
+    rather than waiting for the next import.
     """
 
     _attr_attribution = ATTRIBUTION

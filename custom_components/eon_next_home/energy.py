@@ -39,9 +39,12 @@ from .const import (
     CONF_BACKFILL_PROGRESS,
     CONF_STATISTICS_VERSION,
     CONSUMPTION_BACKFILL_DAYS,
+    CONSUMPTION_CHECK_INTERVAL,
     CONSUMPTION_OVERLAP_DAYS,
+    CONSUMPTION_READINGS_DUE_HOURS,
     CONSUMPTION_RETRY_INTERVAL,
-    CONSUMPTION_SCAN_INTERVAL,
+    CONSUMPTION_RIDE_OUT_INTERVAL,
+    CONSUMPTION_STALE_CHECK_INTERVAL,
     DOMAIN,
     GATEWAY_TIMEOUT_STATUSES,
     ISSUE_TARIFF_ENDING,
@@ -52,6 +55,7 @@ from .const import (
     MEASUREMENTS_PROBE_DAYS,
     QUERY_MEASUREMENTS,
     QUERY_TARIFFS,
+    READINGS_STALE_HOURS,
     STATISTICS_VERSION,
     TARIFF_ENDING_WARNING_DAYS,
     TARIFF_SCAN_INTERVAL,
@@ -516,7 +520,7 @@ class EonNextConsumptionCoordinator(
             hass,
             _LOGGER,
             name=f"{DOMAIN}_consumption",
-            update_interval=timedelta(minutes=CONSUMPTION_SCAN_INTERVAL),
+            update_interval=timedelta(minutes=CONSUMPTION_CHECK_INTERVAL),
         )
         self._entry = entry
         self._ev = ev
@@ -550,18 +554,17 @@ class EonNextConsumptionCoordinator(
                     latest[fuel] = await self._async_import_fuel(fuel, full)
             except UpdateFailed as err:
                 # Progress is saved a week at a time, so an hour from now the
-                # import carries on from where it stopped rather than waiting
-                # a full day to try again
+                # import carries on from where it stopped
                 self.update_interval = timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
                 self.import_failed = True
                 kept = self._ride_out(
                     err,
                     (RATE_LIMIT_ERROR,),
-                    timedelta(minutes=CONSUMPTION_SCAN_INTERVAL),
+                    timedelta(minutes=CONSUMPTION_RIDE_OUT_INTERVAL),
                 )
                 # A fuel imported before the rate limit shows its new readings
                 return {**kept, **latest}
-            self.update_interval = timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+            self.update_interval = self._next_check(latest)
             self.import_failed = False
             self._note_good_poll()
             if full:
@@ -569,6 +572,34 @@ class EonNextConsumptionCoordinator(
                 data.pop(CONF_BACKFILL_PROGRESS, None)
                 self.hass.config_entries.async_update_entry(self._entry, data=data)
             return latest
+
+    def _next_check(self, latest: dict[str, datetime | None]) -> timedelta:
+        """How long until the next import, from how far each fuel's readings go.
+
+        A fuel's next day of readings is due CONSUMPTION_READINGS_DUE_HOURS
+        after that day ends. Once any fuel's is due, it's checked for every
+        CONSUMPTION_CHECK_INTERVAL until it arrives (every
+        CONSUMPTION_STALE_CHECK_INTERVAL while every fuel waiting is stale or
+        has no readings yet); until then, the next import is when the first
+        one is due.
+        """
+        now = dt_util.utcnow()
+        stale_before = now - timedelta(hours=READINGS_STALE_HOURS)
+        due: list[datetime] = []
+        for fuel in self.fuels:
+            up_to = latest.get(fuel)
+            if up_to is None or up_to < stale_before:
+                due.append(now + timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL))
+            else:
+                next_day = up_to + timedelta(
+                    days=1, hours=CONSUMPTION_READINGS_DUE_HOURS
+                )
+                if next_day <= now:
+                    next_day = now + timedelta(minutes=CONSUMPTION_CHECK_INTERVAL)
+                due.append(next_day)
+        if not due:
+            return timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL)
+        return min(due) - now
 
     def _save_backfill_progress(self, fuel: str, done_until: datetime) -> None:
         """Record that a full re-import of `fuel` is written up to `done_until`."""

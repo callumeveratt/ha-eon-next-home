@@ -29,8 +29,9 @@ from custom_components.eon_next_home import energy
 from custom_components.eon_next_home.const import (
     CONF_BACKFILL_PROGRESS,
     CONF_STATISTICS_VERSION,
+    CONSUMPTION_CHECK_INTERVAL,
     CONSUMPTION_RETRY_INTERVAL,
-    CONSUMPTION_SCAN_INTERVAL,
+    CONSUMPTION_STALE_CHECK_INTERVAL,
     DOMAIN,
     MEASUREMENT_FILTERS,
     MEASUREMENTS_PAGE_SIZE,
@@ -55,6 +56,7 @@ from custom_components.eon_next_home.energy import (
 )
 
 T0 = datetime(2026, 10, 1, tzinfo=UTC)
+UTCNOW = "homeassistant.util.dt.utcnow"
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -350,7 +352,7 @@ async def test_tariff_update_copes_with_an_empty_account(hass: HomeAssistant) ->
 async def test_consumption_coordinator_setup(hass: HomeAssistant) -> None:
     coord = _consumption(hass)
     assert coord.name == f"{DOMAIN}_consumption"
-    assert coord.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+    assert coord.update_interval == timedelta(minutes=CONSUMPTION_CHECK_INTERVAL)
     assert coord.account_number == ACCOUNT
 
 
@@ -374,13 +376,15 @@ async def test_update_imports_each_fuel_and_leaves_a_current_entry_alone(
     coord._async_import_fuel = AsyncMock(side_effect=lambda fuel, full: latest[fuel])
     before = dict(entry.data)
 
-    assert await coord._async_update_data() == latest
+    with patch(UTCNOW, return_value=T0 + timedelta(hours=13)):
+        assert await coord._async_update_data() == latest
 
     assert coord._async_import_fuel.await_args_list == [
         call("electricity", False),
         call("gas", False),
     ]
-    assert coord.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+    # Electricity's next day is due first, 12 hours after it ends
+    assert coord.update_interval == timedelta(hours=23)
     assert dict(entry.data) == before
 
 
@@ -408,7 +412,7 @@ async def test_full_import_records_the_new_version_and_clears_progress(
     assert entry.data["account_number"] == ACCOUNT
 
 
-async def test_a_failed_import_retries_soon_and_the_next_success_goes_back_to_daily(
+async def test_a_failed_import_retries_soon_and_the_next_success_waits_till_due(
     hass: HomeAssistant,
 ) -> None:
     entry = _entry(hass, **{CONF_STATISTICS_VERSION: STATISTICS_VERSION})
@@ -420,8 +424,98 @@ async def test_a_failed_import_retries_soon_and_the_next_success_goes_back_to_da
     assert coord.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
 
     coord._async_import_fuel = AsyncMock(return_value=T0)
-    await coord._async_update_data()
-    assert coord.update_interval == timedelta(minutes=CONSUMPTION_SCAN_INTERVAL)
+    with patch(UTCNOW, return_value=T0 + timedelta(hours=13)):
+        await coord._async_update_data()
+    assert coord.update_interval == timedelta(hours=23)
+
+
+# Readings up to midnight at the start of 10 Dec, so the next day's are due at
+# noon on 11 Dec
+TODAY = datetime(2026, 12, 10, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("hours", "latest", "interval"),
+    [
+        # Both fuels have yesterday's readings: wait until the first is due
+        (13, {"electricity": TODAY, "gas": TODAY}, timedelta(hours=23)),
+        (
+            13,
+            {"electricity": TODAY, "gas": TODAY - timedelta(hours=1)},
+            timedelta(hours=22),
+        ),
+        # Gas is still to come for the day before, so it's looked for again soon
+        (
+            13,
+            {"electricity": TODAY, "gas": TODAY - timedelta(days=1)},
+            timedelta(minutes=CONSUMPTION_CHECK_INTERVAL),
+        ),
+        # Due right now counts as due
+        (
+            12,
+            {"electricity": TODAY - timedelta(days=1), "gas": TODAY},
+            timedelta(minutes=CONSUMPTION_CHECK_INTERVAL),
+        ),
+        # Due in half an hour: checked then, not two hours from now
+        (
+            11.5,
+            {"electricity": TODAY - timedelta(days=1), "gas": TODAY},
+            timedelta(minutes=30),
+        ),
+        # Stale gas is checked less often, but electricity still gets its turn
+        (
+            13,
+            {"electricity": TODAY, "gas": TODAY - timedelta(days=9)},
+            timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL),
+        ),
+        (
+            13,
+            {
+                "electricity": TODAY - timedelta(days=1),
+                "gas": TODAY - timedelta(days=9),
+            },
+            timedelta(minutes=CONSUMPTION_CHECK_INTERVAL),
+        ),
+        # A fuel with no readings yet is treated like a stale one
+        (
+            13,
+            {"electricity": TODAY, "gas": None},
+            timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL),
+        ),
+        (
+            13,
+            {"electricity": TODAY},
+            timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL),
+        ),
+        # Exactly READINGS_STALE_HOURS old is not yet stale
+        (
+            0,
+            {"electricity": TODAY, "gas": TODAY - timedelta(hours=96)},
+            timedelta(minutes=CONSUMPTION_CHECK_INTERVAL),
+        ),
+        (
+            0,
+            {
+                "electricity": TODAY,
+                "gas": TODAY - timedelta(hours=96, microseconds=1),
+            },
+            timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL),
+        ),
+    ],
+)
+async def test_next_import_is_when_readings_are_due(
+    hass: HomeAssistant, hours, latest, interval
+) -> None:
+    coord = _consumption(hass, tariffs_data={"electricity": object(), "gas": object()})
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=hours)):
+        assert coord._next_check(latest) == interval
+
+
+async def test_with_no_fuels_the_next_import_is_a_while_off(
+    hass: HomeAssistant,
+) -> None:
+    coord = _consumption(hass, tariffs_data={})
+    assert coord._next_check({}) == timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL)
 
 
 async def test_saving_backfill_progress_keeps_the_other_fuels_progress(
