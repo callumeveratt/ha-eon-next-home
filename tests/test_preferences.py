@@ -111,12 +111,93 @@ async def test_guard_rejects_other_vehicle_before_write(make_coord):
             AsyncMock(return_value=_held(_week(), "other")),
         ),
         patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
-        pytest.raises(HomeAssistantError, match="currently reports My EV"),
+        pytest.raises(
+            ServiceValidationError,
+            match=r"^E\.ON Next is linked to My EV, not vehicle DEV1; nothing was changed$",
+        ),
     ):
         await coord.async_set_charge_preferences(
             target_soc=85, expected_vehicle_id="DEV1"
         )
     mutate.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("devices", "found"),
+    [
+        # Named by its ID when E.ON gives no name
+        ([{"id": "other", "deviceType": "ELECTRIC_VEHICLES"}], "other"),
+        # No car linked at all
+        ([], "no vehicle"),
+    ],
+)
+async def test_guard_names_what_eon_reports(make_coord, devices, found):
+    coord = _coord_with(make_coord, _week())
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(return_value={"devices": devices})
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(
+            ServiceValidationError, match=f"is linked to {found}, not vehicle DEV1"
+        ),
+    ):
+        await coord.async_set_charge_preferences(
+            target_soc=85, expected_vehicle_id="DEV1"
+        )
+    mutate.assert_not_awaited()
+
+
+async def test_unguarded_write_goes_to_the_car_linked_now(make_coord):
+    # The last poll saw "old"; E.ON has since switched to "new"
+    coord = _coord_with(make_coord, _week(), dev_id="old")
+    before = _held(_week(), "new")
+    after = _held(_week(soc=85), "new")
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(side_effect=[before, after])
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+    ):
+        await coord.async_set_charge_preferences(target_soc=85)
+    assert mutate.await_args.args[1]["input"]["deviceId"] == "new"
+
+
+async def test_a_switch_after_the_write_is_not_a_validation_error(make_coord):
+    # The write went to DEV1; by the read-back E.ON has switched car
+    coord = _coord_with(make_coord, _week())
+    before = _held(_week())
+    after = _held(_week(soc=85), "other")
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(side_effect=[before, after])
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(HomeAssistantError) as raised,
+    ):
+        await coord.async_set_charge_preferences(
+            target_soc=85, expected_vehicle_id="DEV1"
+        )
+    assert not isinstance(raised.value, ServiceValidationError)
+    assert str(raised.value) == (
+        "The charging preferences were sent to vehicle DEV1, but E.ON Next now "
+        "reports My EV, so they couldn't be confirmed"
+    )
+    assert mutate.await_args.args[1]["input"]["deviceId"] == "DEV1"
+
+
+async def test_replan_refuses_another_car_before_any_write(make_coord):
+    coord = _coord_with(make_coord, _week())
+    query = AsyncMock(return_value=_held(_week(), "other"))
+    with (
+        patch.object(coord, "async_graphql_query", query),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(ServiceValidationError, match="nothing was changed"),
+    ):
+        await coord.async_replan(expected_vehicle_id="DEV1")
+    mutate.assert_not_awaited()
+    # On its first look, before reading the other car's preferences as its own
+    query.assert_awaited_once()
 
 
 async def test_replan_guard_checks_again_before_restore(make_coord):
@@ -131,10 +212,15 @@ async def test_replan_guard_checks_again_before_restore(make_coord):
             AsyncMock(side_effect=[original, original, nudged, switched]),
         ),
         patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
-        pytest.raises(HomeAssistantError, match="left at 95%"),
+        pytest.raises(HomeAssistantError) as raised,
     ):
         await coord.async_replan(expected_vehicle_id="DEV1")
     assert _sent(mutate) == [("04:00", 95)]
+    assert not isinstance(raised.value, ServiceValidationError)
+    assert str(raised.value) == (
+        "E.ON Next switched car part-way through re-planning, so vehicle DEV1 "
+        "was left at 95%"
+    )
 
 
 # ── Comparing schedules ────────────────────────────────────────────────────────

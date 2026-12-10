@@ -12,7 +12,11 @@ import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -403,6 +407,12 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 result = await self._async_write_preferences(
                     target, None, False, expected_vehicle_id
                 )  # pragma: no mutate: None and False are both falsy
+            except ServiceValidationError as err:
+                # The guard refused the restore: E.ON switched car after the nudge
+                raise HomeAssistantError(
+                    f"E.ON Next switched car part-way through re-planning, so vehicle "
+                    f"{expected_vehicle_id} was left at {nudge}%"
+                ) from err
             except HomeAssistantError as err:
                 raise HomeAssistantError(
                     f"E.ON Next may have been left at {nudge}% while re-planning: {err}"
@@ -585,7 +595,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             if attempt:
                 await asyncio.sleep(CONFIRM_RETRY_DELAY)
             ev = _checked_vehicle(
-                await self._async_read_preferences(), expected_vehicle_id
+                await self._async_read_preferences(), expected_vehicle_id, written=True
             )
             schedules = _schedules_of(ev)
             if normalise_schedules(schedules) == expected:
@@ -1061,15 +1071,28 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
     )
 
 
-def _checked_vehicle(data: dict[str, Any], expected: str | None) -> dict[str, Any]:
-    """Return the freshly linked vehicle, enforcing an optional action target."""
+def _checked_vehicle(
+    data: dict[str, Any], expected: str | None, *, written: bool = False
+) -> dict[str, Any]:
+    """The linked vehicle in freshly read data, checked against an action's target.
+
+    Without `expected` it's simply the linked vehicle. Before a write, another
+    car is the caller's mistake and nothing has changed (ServiceValidationError);
+    after one (`written`), E.ON has switched car since, so what was sent can't be
+    confirmed.
+    """
     ev = _ev_device(data)
-    if expected is not None and ev.get("id") != expected:
-        found = ev.get("name") or ev.get("id") or "no vehicle"
+    if expected is None or ev.get("id") == expected:
+        return ev
+    found = ev.get("name") or ev.get("id") or "no vehicle"
+    if written:
         raise HomeAssistantError(
-            f"Expected vehicle {expected}; E.ON currently reports {found}"
+            f"The charging preferences were sent to vehicle {expected}, but E.ON "
+            f"Next now reports {found}, so they couldn't be confirmed"
         )
-    return ev
+    raise ServiceValidationError(
+        f"E.ON Next is linked to {found}, not vehicle {expected}; nothing was changed"
+    )
 
 
 def _reading(value: Any) -> float | None:
