@@ -52,10 +52,12 @@
         "description": "⚠️ Setting the scan interval too low may cause E.ON Next to rate-limit or block your account. 15 minutes is recommended.",
         "data": {
           "scan_interval": "Scan interval (minutes)",
-          "adaptive_polling": "Adaptive polling"
+          "adaptive_polling": "Adaptive polling",
+          "consumption_storage": "Consumption storage mode"
         },
         "data_description": {
-          "adaptive_polling": "Poll every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan. Otherwise the scan interval above."
+          "adaptive_polling": "Poll every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan. Otherwise the scan interval above.",
+          "consumption_storage": "Hourly only keeps the existing recorder behaviour. Half-hour only enables the interval store and stops hourly writes. Both writes to both stores. Switching modes keeps existing history and all energy/EV sensors."
         }
       }
     }
@@ -105,6 +107,15 @@
           "name": "Wait for the plan",
           "description": "Wait up to 10 minutes for E.ON Next to re-plan, then return the new plan with the response."
         }
+      }
+    }
+  },
+  "selector": {
+    "consumption_storage": {
+      "options": {
+        "hourly": "Hourly only (existing behaviour)",
+        "half_hourly": "Half-hour only",
+        "both": "Both"
       }
     }
   }

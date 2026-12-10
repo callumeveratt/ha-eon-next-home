@@ -247,10 +247,13 @@ def test_parse_tariff_single_rate_and_export() -> None:
     assert _parse_tariff("gas", []) is None
 
 
-async def _setup(hass: HomeAssistant, fake: FakeKraken) -> MockConfigEntry:
+async def _setup(
+    hass: HomeAssistant, fake: FakeKraken, options: dict | None = None
+) -> MockConfigEntry:
     entry = MockConfigEntry(
         domain=DOMAIN,
         unique_id=ACCOUNT,
+        options=options or {},
         data={
             "api_key": "sk_live_test",
             "token": "t",
