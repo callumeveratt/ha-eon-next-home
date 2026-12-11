@@ -77,7 +77,7 @@
       "fields": {
         "expected_vehicle_id": {
           "name": "Expected vehicle ID",
-          "description": "Optional. Copy the vehicle_id attribute from the Vehicle sensor for the intended car."
+          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor while E.ON Next is linked to that car."
         },
         "config_entry_id": {
           "name": "E.ON Next account",
@@ -103,7 +103,7 @@
       "fields": {
         "expected_vehicle_id": {
           "name": "Expected vehicle ID",
-          "description": "Optional. Copy the vehicle_id attribute from the Vehicle sensor for the intended car."
+          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor while E.ON Next is linked to that car."
         },
         "config_entry_id": {
           "name": "E.ON Next account",

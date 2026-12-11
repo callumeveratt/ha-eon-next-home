@@ -21,6 +21,7 @@ import pytest
 import voluptuous as vol
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import async_capture_events
 from test_auth_and_coordinator import ACCOUNT, _ev, make_coord  # noqa: F401
 
@@ -247,6 +248,43 @@ async def test_replan_says_when_a_switch_follows_the_nudge(make_coord, expected)
         "E.ON Next switched car part-way through re-planning, so vehicle DEV1 "
         "may have been left at 95%"
     )
+
+
+async def test_replan_says_where_a_failed_nudge_read_back_may_leave_the_car(
+    make_coord,
+):
+    # The nudge was sent but reading it back failed: the restore never runs
+    coord = _coord_with(make_coord, _week())
+    original = _held(_week())
+    with (
+        patch.object(
+            coord,
+            "async_graphql_query",
+            AsyncMock(
+                side_effect=[original, original, UpdateFailed("Too many requests")]
+            ),
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(HomeAssistantError) as raised,
+    ):
+        await coord.async_replan()
+    assert _sent(mutate) == [("04:00", 95)]
+    assert str(raised.value) == (
+        "E.ON Next may have been left at 95% while re-planning: Too many requests"
+    )
+
+
+async def test_replan_refused_at_the_nudge_says_nothing_changed(make_coord):
+    # E.ON switched car between the first look and the nudge: nothing written
+    coord = _coord_with(make_coord, _week())
+    query = AsyncMock(side_effect=[_held(_week()), _held(_week(), "other")])
+    with (
+        patch.object(coord, "async_graphql_query", query),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(ServiceValidationError, match="nothing was changed$"),
+    ):
+        await coord.async_replan()
+    mutate.assert_not_awaited()
 
 
 @pytest.mark.parametrize("expected", ["DEV1", None])

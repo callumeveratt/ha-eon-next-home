@@ -356,10 +356,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             return await self._async_confirm_preferences(
                 ready_by,
                 target_soc,
-                ev.get("id"),
+                ev["id"],
                 previous,
                 announce,
-                expected_vehicle_id=expected_vehicle_id,
             )
         finally:
             self._prefs_writing -= 1
@@ -397,11 +396,20 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 await self._async_write_preferences(
                     nudge, None, False, vehicle_id
                 )  # pragma: no mutate: None and False are both falsy
+            except ServiceValidationError:
+                # Refused before anything was written
+                raise
             except VehicleSwitchedError as err:
                 # The nudge was sent, then E.ON reported another car
                 raise HomeAssistantError(
                     f"E.ON Next switched car part-way through re-planning, so vehicle "
                     f"{vehicle_id} may have been left at {nudge}%"
+                ) from err
+            except HomeAssistantError as err:
+                # E.ON may have taken the nudge (a failed read-back, say), and the
+                # restore won't run, so say where the target may have been left
+                raise HomeAssistantError(
+                    f"E.ON Next may have been left at {nudge}% while re-planning: {err}"
                 ) from err
             try:
                 result = await self._async_write_preferences(
@@ -585,11 +593,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         self,
         ready_by: str,
         target_soc: int,
-        device_id: str | None,
+        device_id: str,
         previous: list[dict[str, Any]],
         announce: bool,
-        *,
-        expected_vehicle_id: str | None = None,
     ) -> dict[str, Any]:
         """Read back what was just written; show it, announce it, or raise.
 
@@ -606,9 +612,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             if attempt:
                 await asyncio.sleep(CONFIRM_RETRY_DELAY)
             ev = _checked_vehicle(
-                await self._async_read_preferences(),
-                expected_vehicle_id or device_id,
-                written=True,
+                await self._async_read_preferences(), device_id, written=True
             )
             schedules = _schedules_of(ev)
             if normalise_schedules(schedules) == expected:
