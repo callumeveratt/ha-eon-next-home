@@ -59,6 +59,12 @@ T0 = datetime(2026, 10, 1, tzinfo=UTC)
 UTCNOW = "homeassistant.util.dt.utcnow"
 
 
+@pytest.fixture
+async def london(hass: HomeAssistant) -> None:
+    """E.ON's days are UK days; in December UTC midnight is UK midnight."""
+    await hass.config.async_set_time_zone("Europe/London")
+
+
 # ── Helpers ────────────────────────────────────────────────────────────────────
 
 
@@ -366,24 +372,25 @@ async def test_fuels_are_those_with_a_tariff(hass: HomeAssistant) -> None:
 
 
 async def test_update_imports_each_fuel_and_leaves_a_current_entry_alone(
-    hass: HomeAssistant,
+    hass: HomeAssistant, london
 ) -> None:
     entry = _entry(hass, **{CONF_STATISTICS_VERSION: STATISTICS_VERSION})
     coord = _consumption(
         hass, entry=entry, tariffs_data={"electricity": object(), "gas": object()}
     )
-    latest = {"electricity": T0, "gas": T0 + timedelta(hours=1)}
+    # Electricity up to midnight; gas an hour into the next day
+    latest = {"electricity": TODAY, "gas": TODAY + timedelta(hours=1)}
     coord._async_import_fuel = AsyncMock(side_effect=lambda fuel, full: latest[fuel])
     before = dict(entry.data)
 
-    with patch(UTCNOW, return_value=T0 + timedelta(hours=13)):
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=13)):
         assert await coord._async_update_data() == latest
 
     assert coord._async_import_fuel.await_args_list == [
         call("electricity", False),
         call("gas", False),
     ]
-    # Electricity's next day is due first, 12 hours after it ends
+    # Both are due when 10 Dec ends plus 12 hours: noon on the 11th
     assert coord.update_interval == timedelta(hours=23)
     assert dict(entry.data) == before
 
@@ -413,7 +420,7 @@ async def test_full_import_records_the_new_version_and_clears_progress(
 
 
 async def test_a_failed_import_retries_soon_and_the_next_success_waits_till_due(
-    hass: HomeAssistant,
+    hass: HomeAssistant, london
 ) -> None:
     entry = _entry(hass, **{CONF_STATISTICS_VERSION: STATISTICS_VERSION})
     coord = _consumption(hass, entry=entry)
@@ -423,8 +430,8 @@ async def test_a_failed_import_retries_soon_and_the_next_success_waits_till_due(
         await coord._async_update_data()
     assert coord.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
 
-    coord._async_import_fuel = AsyncMock(return_value=T0)
-    with patch(UTCNOW, return_value=T0 + timedelta(hours=13)):
+    coord._async_import_fuel = AsyncMock(return_value=TODAY)
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=13)):
         await coord._async_update_data()
     assert coord.update_interval == timedelta(hours=23)
 
@@ -439,10 +446,11 @@ TODAY = datetime(2026, 12, 10, tzinfo=UTC)
     [
         # Both fuels have yesterday's readings: wait until the first is due
         (13, {"electricity": TODAY, "gas": TODAY}, timedelta(hours=23)),
+        # Gas reaches only 23:00 on the 9th: the rest of that day was due at noon
         (
             13,
             {"electricity": TODAY, "gas": TODAY - timedelta(hours=1)},
-            timedelta(hours=22),
+            timedelta(minutes=CONSUMPTION_CHECK_INTERVAL),
         ),
         # Gas is still to come for the day before, so it's looked for again soon
         (
@@ -504,11 +512,41 @@ TODAY = datetime(2026, 12, 10, tzinfo=UTC)
     ],
 )
 async def test_next_import_is_when_readings_are_due(
-    hass: HomeAssistant, hours, latest, interval
+    hass: HomeAssistant, london, hours, latest, interval
 ) -> None:
     coord = _consumption(hass, tariffs_data={"electricity": object(), "gas": object()})
     with patch(UTCNOW, return_value=TODAY + timedelta(hours=hours)):
         assert coord._next_check(latest) == interval
+
+
+@pytest.mark.parametrize(
+    ("hours", "interval"),
+    [
+        # Readings reach only 14:00 on 9 Dec: the rest of that day is due at
+        # noon on the 10th, like any other day, not 36 hours after 14:00
+        (1, timedelta(hours=11)),
+        (13, timedelta(minutes=CONSUMPTION_CHECK_INTERVAL)),
+    ],
+)
+async def test_a_part_day_waits_only_for_the_rest_of_that_day(
+    hass: HomeAssistant, london, hours, interval
+) -> None:
+    coord = _consumption(hass, tariffs_data={"electricity": object()})
+    latest = {"electricity": TODAY - timedelta(hours=10)}
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=hours)):
+        assert coord._next_check(latest) == interval
+
+
+async def test_the_day_the_clocks_go_back_is_25_hours(
+    hass: HomeAssistant, london
+) -> None:
+    # Readings up to midnight starting 25 Oct 2026 (23:00 UTC the day before):
+    # that day ends at midnight GMT, 25 hours later, so its readings are due
+    # at noon on the 26th, 37 hours on, not 36
+    coord = _consumption(hass, tariffs_data={"electricity": object()})
+    up_to = datetime(2026, 10, 24, 23, tzinfo=UTC)
+    with patch(UTCNOW, return_value=up_to + timedelta(hours=13)):
+        assert coord._next_check({"electricity": up_to}) == timedelta(hours=24)
 
 
 async def test_with_no_fuels_the_next_import_is_a_while_off(
