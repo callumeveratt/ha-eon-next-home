@@ -115,3 +115,35 @@ def test_the_devices_query_asks_for_the_state() -> None:
         "... on SmartFlexVehicleStatus { stateOfCharge { value timestamp } stateOfChargeLimit { upperSocLimit } }"
         in QUERY_EV_DATA
     )
+
+
+# ── Smart Charge Device Active ───────────────────────────────────────────────
+
+
+def _device_live(devices) -> bool | None:
+    from custom_components.eon_next_home.binary_sensor import (
+        BINARY_SENSOR_DESCRIPTIONS,
+    )
+    from custom_components.eon_next_home.coordinator import _with_legacy_keys
+
+    (live,) = [d for d in BINARY_SENSOR_DESCRIPTIONS if d.key == "device_live"]
+    return live.value_fn(_with_legacy_keys({"devices": devices}))
+
+
+@pytest.mark.parametrize(
+    ("status", "live"),
+    [
+        ({"current": "LIVE"}, True),
+        ({"current": "PENDING"}, False),
+        # E.ON gives no status: off, not an error on every update
+        ({}, False),
+        (None, False),
+    ],
+)
+def test_device_active_reads_the_status(status, live) -> None:
+    device = {"id": "ev1", "deviceType": "ELECTRIC_VEHICLES", "status": status}
+    assert _device_live([device]) is live
+
+
+def test_device_active_is_off_with_no_car() -> None:
+    assert _device_live([]) is False

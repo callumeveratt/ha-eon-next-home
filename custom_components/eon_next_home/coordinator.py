@@ -977,6 +977,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             raise UpdateFailed(
                 f"E.ON Next API error {err.status}: {err.message}"
             ) from err
+        except aiohttp.ClientError as err:
+            # Anything else on the wire, e.g. the connection dropping part-way
+            # through E.ON's answer: a failed request like any other, so the
+            # retries and ride-outs apply rather than an unexpected error
+            raise UpdateFailed(f"Lost the connection to E.ON Next: {err}") from err
 
         self._blocked_until = 0.0  # pragma: no mutate: the setter treats None like 0.0
         return data

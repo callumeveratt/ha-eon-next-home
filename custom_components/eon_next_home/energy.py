@@ -485,9 +485,13 @@ def _whole_hours(span: timedelta) -> int:
 
 
 def _is_gateway_timeout(err: UpdateFailed) -> bool:
-    """Whether a failed query was E.ON's gateway timing out (502/503/504)."""
+    """Whether a failed query was too slow: E.ON's gateway (502/503/504) or ours.
+
+    The request timeout (auth.REQUEST_TIMEOUT) can run out before E.ON's
+    gateway gives up, and either way a smaller range is the answer.
+    """
     cause = err.__cause__
-    return (
+    return isinstance(cause, TimeoutError) or (
         isinstance(cause, aiohttp.ClientResponseError)
         and cause.status in GATEWAY_TIMEOUT_STATUSES
     )

@@ -198,6 +198,10 @@ def test_is_gateway_timeout() -> None:
     other = UpdateFailed("other")
     other.__cause__ = ValueError("not an HTTP error")
     assert not _is_gateway_timeout(other)
+    # Our own request timeout running out first is treated the same
+    ours = UpdateFailed("Timed out waiting for E.ON Next")
+    ours.__cause__ = TimeoutError()
+    assert _is_gateway_timeout(ours)
 
 
 # ── _parse_tariff ──────────────────────────────────────────────────────────────

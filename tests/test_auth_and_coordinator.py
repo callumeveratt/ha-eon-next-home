@@ -119,11 +119,13 @@ class FakeSession:
     def __init__(self, *responses: FakeResponse, connector=None) -> None:
         self.responses = list(responses)
         self.calls: list[tuple] = []
+        self.timeouts: list = []
         self.connector = connector
         self.closed = False
 
-    async def post(self, url, json=None, headers=None) -> FakeResponse:
+    async def post(self, url, json=None, headers=None, **options) -> FakeResponse:
         self.calls.append((url, json, headers))
+        self.timeouts.append(options.get("timeout"))
         return self.responses.pop(0)
 
     async def close(self) -> None:
@@ -195,6 +197,14 @@ async def test_post_sends_once_and_releases_the_response() -> None:
         assert not response.released
     assert response.released
     assert session.calls == [(GRAPHQL_URL, {"q": 1}, {"H": "v"})]
+
+
+async def test_every_request_has_a_time_limit() -> None:
+    # aiohttp's default lets one request hang for 5 minutes
+    session = FakeSession(_ok())
+    async with auth.async_post(session, json={}, headers={}):
+        pass
+    assert session.timeouts == [aiohttp.ClientTimeout(total=60)]
 
 
 async def test_post_releases_the_response_even_if_the_body_raises() -> None:
@@ -1049,6 +1059,26 @@ async def test_a_mutation_timeout_is_reported(make_coord) -> None:
     coord._session.post = AsyncMock(side_effect=TimeoutError())
     with pytest.raises(UpdateFailed, match="^Timed out waiting for E.ON Next$"):
         await coord.async_graphql_mutation("m", {})
+
+
+class _DroppedBody(FakeResponse):
+    """A 200 whose body never fully arrives."""
+
+    async def json(self) -> dict:
+        raise aiohttp.ClientPayloadError("connection dropped")
+
+
+@pytest.mark.parametrize("mutation", [False, True])
+async def test_a_connection_dropped_mid_answer_is_a_failed_request(
+    make_coord, mutation
+) -> None:
+    # Not an unexpected error: UpdateFailed, so retries and ride-outs apply
+    coord = make_coord()
+    coord._session = FakeSession(_DroppedBody(200))
+    with pytest.raises(
+        UpdateFailed, match="^Lost the connection to E.ON Next: connection dropped$"
+    ):
+        await coord._async_graphql("q", {}, mutation=mutation)
 
 
 async def test_a_mutation_respects_the_cdn_pause(make_coord) -> None:
