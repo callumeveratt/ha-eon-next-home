@@ -577,12 +577,12 @@ class EonNextConsumptionCoordinator(
         """How long until the next import, from how far each fuel's readings go.
 
         A fuel's next day of readings is due CONSUMPTION_READINGS_DUE_HOURS
-        after that day ends: the day "readings up to" falls in, so if only part
-        of a day has arrived, the rest is due on the same footing. Once any fuel's is due, it's checked for every
-        CONSUMPTION_CHECK_INTERVAL until it arrives (every
-        CONSUMPTION_STALE_CHECK_INTERVAL while every fuel waiting is stale or
-        has no readings yet); until then, the next import is when the first
-        one is due.
+        after the day "readings up to" falls in ends, so if only part of a day
+        has arrived, the rest is due on the same footing. Once any fuel's is
+        due, it's checked for every CONSUMPTION_CHECK_INTERVAL until it arrives
+        (every CONSUMPTION_STALE_CHECK_INTERVAL while every fuel waiting is
+        stale or has no readings yet); until then, the next import is when the
+        first one is due.
         """
         now = dt_util.utcnow()
         stale_before = now - timedelta(hours=READINGS_STALE_HOURS)
@@ -592,9 +592,10 @@ class EonNextConsumptionCoordinator(
             if up_to is None or up_to < stale_before:
                 due.append(now + timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL))
             else:
-                # The end of the day up_to falls in: the next midnight, local
-                # (E.ON's days are UK days), so a part-day import still waits
-                # only for the rest of that day, and the clock changes are right
+                # The end of the day up_to falls in: the next local midnight, in
+                # Home Assistant's time zone like the Previous Day sensors, so a
+                # part-day import waits only for the rest of that day, and the
+                # days the clocks change come out right
                 day_end = dt_util.start_of_local_day(
                     dt_util.as_local(up_to).date() + timedelta(days=1)
                 )

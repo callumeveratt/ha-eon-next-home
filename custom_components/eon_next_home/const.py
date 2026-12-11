@@ -150,8 +150,8 @@ TARIFF_SCAN_INTERVAL = 60  # minutes
 # holds a follow-on agreement for that fuel
 TARIFF_ENDING_WARNING_DAYS = 42
 # Meter readings arrive as a daily batch, a day's worth for each fuel at a
-# time, typically 12-20 hours after the day ends for electricity and 20-36
-# hours for gas. So a fuel's next day isn't looked for until this long after
+# time: on the account this was tuned on, 12-20 hours after the day ends for
+# electricity and 20-36 hours for gas. So a fuel's next day isn't looked for until this long after
 # it ends, then is checked for every CONSUMPTION_CHECK_INTERVAL until it
 # arrives. Each HA start also runs an import.
 CONSUMPTION_READINGS_DUE_HOURS = 12
@@ -185,7 +185,8 @@ MEASUREMENTS_PROBE_DAYS = 30
 MEASUREMENTS_MIN_SPLIT_HOURS = 6
 GATEWAY_TIMEOUT_STATUSES = (502, 503, 504)
 
-# After a failed import, try again this soon instead of waiting a whole day
+# After a failed import, try again this soon instead of waiting until the next
+# day's readings are due
 CONSUMPTION_RETRY_INTERVAL = 60  # minutes
 
 # Readings normally arrive up to 2 days late, so "readings up to" can be
