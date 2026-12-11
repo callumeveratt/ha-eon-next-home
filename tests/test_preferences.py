@@ -36,6 +36,7 @@ from custom_components.eon_next_home.const import (
 )
 from custom_components.eon_next_home.coordinator import (
     CONFIRM_RETRY_DELAY,
+    VehicleSwitchedError,
     describe_preferences,
     normalise_schedules,
 )
@@ -200,7 +201,9 @@ async def test_replan_refuses_another_car_before_any_write(make_coord):
     query.assert_awaited_once()
 
 
-async def test_replan_guard_checks_again_before_restore(make_coord):
+@pytest.mark.parametrize("expected", ["DEV1", None])
+async def test_replan_guard_checks_again_before_restore(make_coord, expected):
+    # Unguarded too: the restore never goes to a car the nudge didn't
     coord = _coord_with(make_coord, _week())
     original = _held(_week())
     nudged = _held(_week(soc=95))
@@ -214,12 +217,58 @@ async def test_replan_guard_checks_again_before_restore(make_coord):
         patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
         pytest.raises(HomeAssistantError) as raised,
     ):
-        await coord.async_replan(expected_vehicle_id="DEV1")
+        await coord.async_replan(expected_vehicle_id=expected)
     assert _sent(mutate) == [("04:00", 95)]
     assert not isinstance(raised.value, ServiceValidationError)
     assert str(raised.value) == (
         "E.ON Next switched car part-way through re-planning, so vehicle DEV1 "
         "was left at 95%"
+    )
+
+
+@pytest.mark.parametrize("expected", ["DEV1", None])
+async def test_replan_says_when_a_switch_follows_the_nudge(make_coord, expected):
+    coord = _coord_with(make_coord, _week())
+    original = _held(_week())
+    switched = _held(_week(soc=95), "other")
+    with (
+        patch.object(
+            coord,
+            "async_graphql_query",
+            AsyncMock(side_effect=[original, original, switched]),
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(HomeAssistantError) as raised,
+    ):
+        await coord.async_replan(expected_vehicle_id=expected)
+    # The restore isn't attempted: it can't be sent to the right car
+    assert _sent(mutate) == [("04:00", 95)]
+    assert str(raised.value) == (
+        "E.ON Next switched car part-way through re-planning, so vehicle DEV1 "
+        "may have been left at 95%"
+    )
+
+
+@pytest.mark.parametrize("expected", ["DEV1", None])
+async def test_replan_says_when_the_restore_couldnt_be_confirmed(make_coord, expected):
+    coord = _coord_with(make_coord, _week())
+    original = _held(_week())
+    nudged = _held(_week(soc=95))
+    switched = _held(_week(), "other")
+    with (
+        patch.object(
+            coord,
+            "async_graphql_query",
+            AsyncMock(side_effect=[original, original, nudged, nudged, switched]),
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(HomeAssistantError) as raised,
+    ):
+        await coord.async_replan(expected_vehicle_id=expected)
+    assert _sent(mutate) == [("04:00", 95), ("04:00", 100)]
+    assert str(raised.value) == (
+        "Vehicle DEV1 was put back to 100% after re-planning, but E.ON Next "
+        "switched car before that could be confirmed"
     )
 
 
@@ -388,13 +437,36 @@ async def test_defaults_fill_in_when_eon_holds_no_preferences(make_coord) -> Non
         await coord.async_set_charge_preferences(ready_by="07:00")
     assert _sent(mutate) == [("07:00", 80)]
 
-    query = AsyncMock(side_effect=[{"devices": []}, _held(_week("07:00:00", 50.0))])
+
+@pytest.mark.parametrize("expected", [None, "DEV1"])
+async def test_nothing_is_written_with_no_car_linked(make_coord, expected) -> None:
+    # Not even to the car from the last poll
+    coord = _coord_with(make_coord, _week())
     with (
         patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
-        patch.object(coord, "async_graphql_query", query),
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(return_value={"devices": []})
+        ),
+        pytest.raises(ServiceValidationError, match="nothing was changed$"),
     ):
-        await coord.async_set_charge_preferences(target_soc=50)
-    assert _sent(mutate) == [("07:00", 50)]
+        await coord.async_set_charge_preferences(
+            target_soc=50, expected_vehicle_id=expected
+        )
+    mutate.assert_not_awaited()
+
+
+async def test_with_no_car_linked_the_error_says_so(make_coord) -> None:
+    coord = _coord_with(make_coord, _week())
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(return_value={"devices": []})
+        ),
+        pytest.raises(ServiceValidationError) as raised,
+    ):
+        await coord.async_replan()
+    assert str(raised.value) == (
+        "E.ON Next has no car linked, so there's nothing to set; nothing was changed"
+    )
 
 
 async def test_nothing_to_set_is_an_error(make_coord) -> None:
@@ -896,8 +968,6 @@ async def test_overlapping_writes_take_turns(hass, make_coord) -> None:
         (_held(_week("06:00:00", 90.0)), True, False),
         # E.ON now shows no preferences at all
         (_held(None), True, False),
-        # The read-back is for another car
-        ({"devices": [_ev("DEV2", schedules=_week("08:00:00", 80.0))]}, True, False),
     ],
 )
 async def test_a_write_eon_replaced_is_reported_as_an_outside_change(
@@ -924,6 +994,30 @@ async def test_a_write_eon_replaced_is_reported_as_an_outside_change(
         if reported
         else []
     )
+
+
+async def test_an_unguarded_write_is_confirmed_against_the_car_written_to(
+    hass, make_coord
+) -> None:
+    # Written to DEV1; by the read-back E.ON shows DEV2, whose preferences
+    # aren't a change to DEV1's (and aren't announced as one)
+    coord = _coord_with(make_coord, _week("06:00:00", 90.0))
+    events = async_capture_events(hass, EVENT_PREFERENCES_CHANGED)
+    query = AsyncMock(
+        side_effect=[_held(_week("06:00:00", 90.0)), _held(_week(), "DEV2")]
+    )
+    with (
+        patch.object(coord, "async_graphql_mutation", AsyncMock()),
+        patch.object(coord, "async_graphql_query", query),
+        pytest.raises(VehicleSwitchedError) as raised,
+    ):
+        await coord.async_set_charge_preferences(100, "04:00")
+    await hass.async_block_till_done()
+    assert str(raised.value) == (
+        "The charging preferences were sent to vehicle DEV1, but E.ON Next now "
+        "reports My EV, so they couldn't be confirmed"
+    )
+    assert _payloads(events) == []
 
 
 # ── Re-planning ────────────────────────────────────────────────────────────────
@@ -1202,6 +1296,28 @@ async def test_actions_forward_the_saved_vehicle_id(hass, actions) -> None:
         blocking=True,
     )
     coordinator.async_replan.assert_awaited_once_with("car")
+
+
+async def test_the_vehicle_id_is_trimmed(hass, actions) -> None:
+    coordinator = _loaded(hass, "E1")["E1"]
+    await hass.services.async_call(
+        DOMAIN, SERVICE_REPLAN, {"expected_vehicle_id": "  car "}, blocking=True
+    )
+    coordinator.async_replan.assert_awaited_once_with("car")
+
+
+@pytest.mark.parametrize("service", [SERVICE_SET_CHARGE_PREFERENCES, SERVICE_REPLAN])
+async def test_a_blank_vehicle_id_is_refused(hass, actions, service) -> None:
+    _loaded(hass, "E1")
+    with pytest.raises(vol.Invalid):
+        await hass.services.async_call(
+            DOMAIN,
+            service,
+            {"expected_vehicle_id": "   ", "target_charge": 80}
+            if service == SERVICE_SET_CHARGE_PREFERENCES
+            else {"expected_vehicle_id": "   "},
+            blocking=True,
+        )
 
 
 async def test_actions_pick_the_named_account(hass, actions) -> None:

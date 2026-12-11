@@ -135,7 +135,7 @@ E.ON keeps the target charge and ready-by time together, so changing one sends t
 
 To make sure the settings only ever go to a particular car, pass its ID as `expected_vehicle_id` to either action. E.ON is checked just before every write, including both steps of a replan, and if it's linked to another car (or none) the action stops without changing anything. Each car's ID is the `vehicle_id` attribute of the Vehicle sensor while E.ON is linked to that car: with two cars on one account, link each in the E.ON Next app once to note its ID. If E.ON switches car between the two steps of a replan, the first car is left 5% off its target and the action's error says so.
 
-Both actions always write to the car E.ON reports as linked at that moment, read just before the write, rather than the one seen at the last poll.
+Both actions always write to the car E.ON reports as linked at that moment, read just before the write, rather than the one seen at the last poll; with no car linked they change nothing. A replan sends both steps to the car it first found, with or without `expected_vehicle_id`, so a switch part-way through can never send one car's target to the other. With `wait_for_plan`, the plan waited for is that of the car written to.
 
 Both take an optional `config_entry_id`, only needed if you have more than one E.ON Next account set up. For example, to charge to 100% by 04:00:
 

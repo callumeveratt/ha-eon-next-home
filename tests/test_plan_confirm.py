@@ -332,6 +332,24 @@ async def test_no_plan_reads_as_empty(make_coord) -> None:
         assert await coord.async_planned_dispatches("DEV1") == []
 
 
+@pytest.mark.parametrize(
+    "devices, linked",
+    [
+        # The car E.ON reports now, not the one from the last poll
+        ([{"id": "DEV2", "deviceType": "ELECTRIC_VEHICLES"}], "DEV2"),
+        ([{"id": "M1", "deviceType": "ELECTRICITY_METERS"}], None),
+        ([], None),
+    ],
+)
+async def test_the_linked_car_is_read_from_eon_now(make_coord, devices, linked) -> None:
+    coord = make_coord()
+    coord.data = {"devices": [{"id": "DEV1", "deviceType": "ELECTRIC_VEHICLES"}]}
+    query = AsyncMock(return_value={"devices": devices})
+    with patch.object(coord, "async_graphql_query", query):
+        assert await coord.async_linked_vehicle_id() == linked
+    query.assert_awaited_once()
+
+
 async def test_no_car_means_no_plan_and_no_query(make_coord) -> None:
     coord = make_coord()
     with patch.object(coord, "async_graphql_query", AsyncMock()) as query:
@@ -536,11 +554,14 @@ async def test_another_car_while_waiting_is_an_error(make_coord, new_car, look) 
 # ── Quick polling after a write ────────────────────────────────────────────────
 
 
+LINKED = {"devices": [{"id": "DEV1", "deviceType": "ELECTRIC_VEHICLES"}]}
+
+
 async def test_a_write_starts_quick_polling(make_coord) -> None:
     coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
     now = datetime(2026, 12, 6, 19, 0, tzinfo=dt_util.UTC)
     with (
-        patch.object(coord, "_async_read_preferences", AsyncMock(return_value={})),
+        patch.object(coord, "_async_read_preferences", AsyncMock(return_value=LINKED)),
         patch.object(coord, "async_set_preferences", AsyncMock()),
         patch.object(coord, "_async_confirm_preferences", AsyncMock(return_value={})),
         patch("homeassistant.util.dt.utcnow", return_value=now),
@@ -566,7 +587,7 @@ async def test_no_quick_polling_without_adaptive_polling(make_coord) -> None:
 async def test_a_failed_write_does_not_start_quick_polling(make_coord) -> None:
     coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
     with (
-        patch.object(coord, "_async_read_preferences", AsyncMock(return_value={})),
+        patch.object(coord, "_async_read_preferences", AsyncMock(return_value=LINKED)),
         patch.object(
             coord,
             "async_set_preferences",
@@ -587,8 +608,10 @@ NEW = {"changed": True, **describe_plan([LATE])}
 @pytest.fixture
 async def actions(hass):
     assert await integration.async_setup(hass, {})
+    # The last poll saw DEV1; E.ON reports DEV2 as linked now
     coordinator = SimpleNamespace(
         device_id="DEV1",
+        async_linked_vehicle_id=AsyncMock(return_value="DEV2"),
         async_set_charge_preferences=AsyncMock(return_value=HELD),
         async_replan=AsyncMock(return_value=HELD),
         async_request_refresh=AsyncMock(),
@@ -606,6 +629,7 @@ async def actions(hass):
         return record
 
     for name in (
+        "async_linked_vehicle_id",
         "async_set_charge_preferences",
         "async_replan",
         "async_request_refresh",
@@ -631,19 +655,21 @@ async def test_set_charge_preferences_can_wait_for_the_plan(hass, actions) -> No
     assert response == {**HELD, "plan": NEW}
     # The plan is read before the write, so a change E.ON makes at once still counts
     assert calls == [
+        "async_linked_vehicle_id",
         "async_planned_dispatches",
         "async_set_charge_preferences",
         "async_request_refresh",
         "async_wait_for_new_plan",
         "async_request_refresh",
     ]
-    coordinator.async_planned_dispatches.assert_awaited_once_with("DEV1")
+    # The plan and the write are both for the car linked now, not the last poll's
+    coordinator.async_planned_dispatches.assert_awaited_once_with("DEV2")
     coordinator.async_wait_for_new_plan.assert_awaited_once_with(
-        [EARLY], "DEV1", compared=True
+        [EARLY], "DEV2", compared=True
     )
     coordinator.polled_plan.assert_not_called()
     coordinator.async_set_charge_preferences.assert_awaited_once_with(
-        target_soc=80, ready_by=None, expected_vehicle_id=None
+        target_soc=80, ready_by=None, expected_vehicle_id="DEV2"
     )
 
 
@@ -658,13 +684,31 @@ async def test_replan_can_wait_for_the_plan(hass, actions) -> None:
     )
     assert response == {**HELD, "plan": NEW}
     assert calls == [
+        "async_linked_vehicle_id",
         "async_planned_dispatches",
         "async_replan",
         "async_wait_for_new_plan",
         "async_request_refresh",
     ]
+    coordinator.async_replan.assert_awaited_once_with("DEV2")
     coordinator.async_wait_for_new_plan.assert_awaited_once_with(
-        [EARLY], "DEV1", compared=True
+        [EARLY], "DEV2", compared=True
+    )
+
+
+async def test_a_given_vehicle_is_the_one_waited_for(hass, actions) -> None:
+    coordinator, _ = actions
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_REPLAN,
+        {"wait_for_plan": True, "expected_vehicle_id": "car"},
+        blocking=True,
+    )
+    coordinator.async_linked_vehicle_id.assert_not_awaited()
+    coordinator.async_planned_dispatches.assert_awaited_once_with("car")
+    coordinator.async_replan.assert_awaited_once_with("car")
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with(
+        [EARLY], "car", compared=True
     )
 
 
@@ -741,12 +785,35 @@ async def test_the_write_is_made_when_the_plan_before_cant_be_read(
     # As it would be without wait_for_plan, with the plan uncompared
     assert response == {**HELD, "plan": unknown}
     # The last poll's plan decides when to stop, but isn't compared with
-    coordinator.polled_plan.assert_called_once_with("DEV1")
+    coordinator.polled_plan.assert_called_once_with("DEV2")
     coordinator.async_wait_for_new_plan.assert_awaited_once_with(
-        [BOOST], "DEV1", compared=False
+        [BOOST], "DEV2", compared=False
     )
     assert "Couldn't read E.ON Next's plan before the change: Too many requests" in (
         caplog.messages
+    )
+
+
+async def test_the_write_is_made_when_the_linked_car_cant_be_read(
+    hass, actions
+) -> None:
+    coordinator, _ = actions
+    coordinator.async_linked_vehicle_id.side_effect = UpdateFailed("Too many requests")
+    coordinator.async_wait_for_new_plan.side_effect = None
+    await hass.services.async_call(
+        DOMAIN,
+        SERVICE_SET_CHARGE_PREFERENCES,
+        {"ready_by": "07:00", "wait_for_plan": True},
+        blocking=True,
+    )
+    # Unpinned: the write still checks the linked car itself, just before writing
+    coordinator.async_set_charge_preferences.assert_awaited_once_with(
+        target_soc=None, ready_by="07:00", expected_vehicle_id=None
+    )
+    coordinator.async_planned_dispatches.assert_not_awaited()
+    coordinator.polled_plan.assert_called_once_with("DEV1")
+    coordinator.async_wait_for_new_plan.assert_awaited_once_with(
+        [BOOST], "DEV1", compared=False
     )
 
 

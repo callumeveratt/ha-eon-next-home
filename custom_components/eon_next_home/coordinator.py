@@ -271,10 +271,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         return _ev_device(self.data).get("id")
 
     async def async_set_preferences(
-        self,
-        departure_time: str,
-        target_soc: int,
-        device_id: str | None = None,
+        self, departure_time: str, target_soc: int, device_id: str
     ) -> None:
         """Write the ready-by time and target SoC via setDevicePreferences.
 
@@ -282,14 +279,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         Kraken keeps one schedule per day but rejects a write whose days differ
         ("Serializer validation error"), and the E.ON Next app and E.ON's own
         updates (e.g. copying the car's charge limit) always set every day the
-        same. So the new values go to all seven days.
+        same. So the new values go to all seven days. device_id is the car E.ON
+        reported as linked just before the write (see _checked_vehicle), never
+        the one from the last poll.
         """
-        device_id = device_id or self.ev_device_id or self.device_id
-        if not device_id:
-            raise HomeAssistantError(
-                "Can't set charging preferences: the EV's device ID isn't known yet"
-            )
-
         schedules = [
             {"dayOfWeek": day, "time": departure_time[:5], "max": target_soc}
             for day in (*WEEKDAYS, *WEEKEND)
@@ -357,7 +350,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             target_soc = int(target_soc)
             ready_by = ready_by[:5]
 
-            await self.async_set_preferences(ready_by, target_soc, ev.get("id"))
+            await self.async_set_preferences(ready_by, target_soc, ev["id"])
             # E.ON re-plans after a change: look again soon
             self._start_busy()
             return await self._async_confirm_preferences(
@@ -384,13 +377,13 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # Both writes are made in one turn, so no other write can read the
         # nudged target in between and send it back as the real one
         async with self._prefs_lock:
-            current = describe_preferences(
-                _schedules_of(
-                    _checked_vehicle(
-                        await self._async_read_preferences(), expected_vehicle_id
-                    )
-                )
+            ev = _checked_vehicle(
+                await self._async_read_preferences(), expected_vehicle_id
             )
+            # Both steps go to this car: if E.ON switches car in between, the
+            # restore is refused rather than sending this car's target to another
+            vehicle_id = ev["id"]
+            current = describe_preferences(_schedules_of(ev))
             # Nothing to re-plan: writing defaults would create settings the
             # owner never chose
             if current["target_charge"] is None or current["ready_by"] is None:
@@ -400,18 +393,32 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             target = current["target_charge"]
             nudge = target - 5 if target - 5 >= 10 else target + 5
             # Only the target is given: each write keeps the ready-by time E.ON holds
-            await self._async_write_preferences(
-                nudge, None, False, expected_vehicle_id
-            )  # pragma: no mutate: None and False are both falsy
+            try:
+                await self._async_write_preferences(
+                    nudge, None, False, vehicle_id
+                )  # pragma: no mutate: None and False are both falsy
+            except VehicleSwitchedError as err:
+                # The nudge was sent, then E.ON reported another car
+                raise HomeAssistantError(
+                    f"E.ON Next switched car part-way through re-planning, so vehicle "
+                    f"{vehicle_id} may have been left at {nudge}%"
+                ) from err
             try:
                 result = await self._async_write_preferences(
-                    target, None, False, expected_vehicle_id
+                    target, None, False, vehicle_id
                 )  # pragma: no mutate: None and False are both falsy
             except ServiceValidationError as err:
                 # The guard refused the restore: E.ON switched car after the nudge
                 raise HomeAssistantError(
                     f"E.ON Next switched car part-way through re-planning, so vehicle "
-                    f"{expected_vehicle_id} was left at {nudge}%"
+                    f"{vehicle_id} was left at {nudge}%"
+                ) from err
+            except VehicleSwitchedError as err:
+                # The restore was sent to the right car, then E.ON reported another
+                raise HomeAssistantError(
+                    f"Vehicle {vehicle_id} was put back to {target}% after "
+                    f"re-planning, but E.ON Next switched car before that could be "
+                    f"confirmed"
                 ) from err
             except HomeAssistantError as err:
                 raise HomeAssistantError(
@@ -419,6 +426,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 ) from err
         await self.async_request_refresh()
         return result
+
+    async def async_linked_vehicle_id(self) -> str | None:
+        """The car E.ON reports as linked right now (read fresh, not polled)."""
+        return _ev_device(await self._async_read_preferences()).get("id")
 
     async def async_planned_dispatches(
         self, device_id: str | None
@@ -595,7 +606,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             if attempt:
                 await asyncio.sleep(CONFIRM_RETRY_DELAY)
             ev = _checked_vehicle(
-                await self._async_read_preferences(), expected_vehicle_id, written=True
+                await self._async_read_preferences(),
+                expected_vehicle_id or device_id,
+                written=True,
             )
             schedules = _schedules_of(ev)
             if normalise_schedules(schedules) == expected:
@@ -611,7 +624,6 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             # now - unless E.ON simply ignored the write and nothing changed.
             if (
                 announce
-                and ev.get("id") == device_id
                 and normalise_schedules(schedules)
                 and normalise_schedules(schedules) != normalise_schedules(previous)
             ):
@@ -1071,24 +1083,35 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
     )
 
 
+class VehicleSwitchedError(HomeAssistantError):
+    """Preferences were sent, but E.ON then reported another car (or none)."""
+
+
 def _checked_vehicle(
     data: dict[str, Any], expected: str | None, *, written: bool = False
 ) -> dict[str, Any]:
     """The linked vehicle in freshly read data, checked against an action's target.
 
-    Without `expected` it's simply the linked vehicle. Before a write, another
-    car is the caller's mistake and nothing has changed (ServiceValidationError);
-    after one (`written`), E.ON has switched car since, so what was sent can't be
-    confirmed.
+    Without `expected` it's simply the linked vehicle, which must exist: a
+    write never falls back to the car from the last poll. Before a write, another
+    car (or none) is the caller's mistake and nothing has changed
+    (ServiceValidationError); after one (`written`, with `expected` the car
+    written to), E.ON has switched car since, so what was sent can't be
+    confirmed (VehicleSwitchedError).
     """
     ev = _ev_device(data)
-    if expected is None or ev.get("id") == expected:
+    if ev.get("id") and expected in (None, ev["id"]):
         return ev
     found = ev.get("name") or ev.get("id") or "no vehicle"
     if written:
-        raise HomeAssistantError(
+        raise VehicleSwitchedError(
             f"The charging preferences were sent to vehicle {expected}, but E.ON "
             f"Next now reports {found}, so they couldn't be confirmed"
+        )
+    if expected is None:
+        raise ServiceValidationError(
+            "E.ON Next has no car linked, so there's nothing to set; nothing was "
+            "changed"
         )
     raise ServiceValidationError(
         f"E.ON Next is linked to {found}, not vehicle {expected}; nothing was changed"
