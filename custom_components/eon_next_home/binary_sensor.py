@@ -123,9 +123,9 @@ BINARY_SENSOR_DESCRIPTIONS: tuple[EonNextEVBinarySensorDescription, ...] = (
         key="device_live",
         name="Smart Charge Device Active",
         device_class=BinarySensorDeviceClass.CONNECTIVITY,
-        # True when Kraken reports the device as Live
+        # True when Kraken reports the device as Live; off if it gives no status
         value_fn=lambda d: (
-            (d.get("registeredKrakenflexDevice") or {}).get("status", "").upper()
+            ((d.get("registeredKrakenflexDevice") or {}).get("status") or "").upper()
             == "LIVE"
         ),
     ),

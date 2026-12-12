@@ -19,6 +19,11 @@ _LOGGER = logging.getLogger(__name__)
 # in front of E.ON Next refuses it
 _EDGE_BLOCK_RETRIES = 2
 
+# How long one request may take. aiohttp's default is 5 minutes, long enough
+# for a stuck request to hold up a preference write or the readings import;
+# a slow readings query that hits this is split up like a gateway timeout
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=60)
+
 # Enough of an error page to tell a WAF block from a rate limit or a Kraken
 # message, without dumping a whole HTML page into the log
 _BODY_SNIPPET_LEN = 500
@@ -107,7 +112,9 @@ async def async_post(
     again, so the next attempt resolves and connects afresh.
     """
     for attempt in range(_EDGE_BLOCK_RETRIES + 1):
-        response = await session.post(GRAPHQL_URL, json=json, headers=headers)
+        response = await session.post(
+            GRAPHQL_URL, json=json, headers=headers, timeout=REQUEST_TIMEOUT
+        )
         cookies = set_cookie_names(response.headers)
         if cookies:
             _LOGGER.debug("E.ON Next response set cookies (names only): %s", cookies)
