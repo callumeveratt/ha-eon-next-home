@@ -160,6 +160,9 @@ CONSUMPTION_CHECK_INTERVAL = 2 * 60  # minutes
 # problem) or that has none yet isn't expecting them any time soon, so while
 # only such fuels are waiting the checks are this far apart
 CONSUMPTION_STALE_CHECK_INTERVAL = 6 * 60  # minutes
+# A scheduled import can start a moment before the time it was set for; a
+# fuel due within this is imported with it
+CONSUMPTION_DUE_TOLERANCE = 1  # minutes
 # A rate-limited import keeps showing the last "readings up to" for up to
 # twice this since the last good import (see RidesOutBlips), as a day's
 # readings can turn up at any time of day

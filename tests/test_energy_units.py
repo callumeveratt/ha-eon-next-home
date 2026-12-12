@@ -19,6 +19,7 @@ from homeassistant.components.recorder.models import StatisticMeanType
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
@@ -57,6 +58,11 @@ from custom_components.eon_next_home.energy import (
 
 T0 = datetime(2026, 10, 1, tzinfo=UTC)
 UTCNOW = "homeassistant.util.dt.utcnow"
+
+
+def _just_imported(coord) -> None:
+    """Every fuel imported now (utcnow as patched)."""
+    coord._last_import = dict.fromkeys(coord.fuels, dt_util.utcnow())
 
 
 @pytest.fixture
@@ -395,6 +401,97 @@ async def test_update_imports_each_fuel_and_leaves_a_current_entry_alone(
     assert dict(entry.data) == before
 
 
+def _two_fuels(hass: HomeAssistant, **data) -> EonNextConsumptionCoordinator:
+    entry = _entry(hass, **{CONF_STATISTICS_VERSION: STATISTICS_VERSION, **data})
+    return _consumption(
+        hass, entry=entry, tariffs_data={"electricity": object(), "gas": object()}
+    )
+
+
+async def test_only_the_fuel_that_is_due_is_imported(hass: HomeAssistant, london):
+    # Both imported at 13:00 on the 10th: electricity has the 9th, gas is a day
+    # behind. Two hours on, only gas is due, so electricity isn't fetched again
+    coord = _two_fuels(hass)
+    readings = {"electricity": TODAY, "gas": TODAY - timedelta(days=1)}
+    coord._async_import_fuel = AsyncMock(side_effect=lambda fuel, full: readings[fuel])
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=13)):
+        coord.data = await coord._async_update_data()
+    assert coord.update_interval == timedelta(minutes=CONSUMPTION_CHECK_INTERVAL)
+
+    coord._async_import_fuel.reset_mock()
+    readings["gas"] = TODAY  # gas's day has arrived
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=15)):
+        assert await coord._async_update_data() == readings
+    assert coord._async_import_fuel.await_args_list == [call("gas", False)]
+    # Both now due at noon on the 11th, 21 hours away
+    assert coord.update_interval == timedelta(hours=21)
+
+
+async def test_a_fuel_due_within_a_minute_is_imported_too(hass, london) -> None:
+    # The scheduled run can start a moment early
+    coord = _two_fuels(hass)
+    readings = {"electricity": TODAY, "gas": TODAY - timedelta(days=1)}
+    coord._async_import_fuel = AsyncMock(side_effect=lambda fuel, full: readings[fuel])
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=13)):
+        coord.data = await coord._async_update_data()
+    coord._async_import_fuel.reset_mock()
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=14, minutes=59)):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [call("gas", False)]
+
+    coord._async_import_fuel.reset_mock()
+    # Two minutes early is a refresh asked for outside the schedule: all of them
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=16, minutes=57)):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [
+        call("electricity", False),
+        call("gas", False),
+    ]
+
+
+async def test_a_retry_imports_only_the_fuel_that_failed(hass, london) -> None:
+    coord = _two_fuels(hass)
+    readings = {"electricity": TODAY, "gas": TODAY}
+
+    async def gas_fails(fuel, full):
+        if fuel == "gas":
+            raise UpdateFailed("E.ON Next API error 500")
+        return readings[fuel]
+
+    coord._async_import_fuel = AsyncMock(side_effect=gas_fails)
+    with (
+        patch(UTCNOW, return_value=TODAY + timedelta(hours=13)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+    assert coord.update_interval == timedelta(minutes=CONSUMPTION_RETRY_INTERVAL)
+
+    coord._async_import_fuel = AsyncMock(side_effect=lambda fuel, full: readings[fuel])
+    coord.data = {"electricity": TODAY, "gas": None}
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=14)):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [call("gas", False)]
+
+
+async def test_a_full_import_fetches_every_fuel(hass, london) -> None:
+    coord = _two_fuels(hass)
+    readings = {"electricity": TODAY, "gas": TODAY}
+    coord._async_import_fuel = AsyncMock(side_effect=lambda fuel, full: readings[fuel])
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=13)):
+        coord.data = await coord._async_update_data()
+    # Then a new statistics version wants everything again, though none is due
+    hass.config_entries.async_update_entry(
+        coord._entry, data={**coord._entry.data, CONF_STATISTICS_VERSION: 1}
+    )
+    coord._async_import_fuel.reset_mock()
+    with patch(UTCNOW, return_value=TODAY + timedelta(hours=14)):
+        await coord._async_update_data()
+    assert coord._async_import_fuel.await_args_list == [
+        call("electricity", True),
+        call("gas", True),
+    ]
+
+
 @pytest.mark.parametrize(
     "progress", [{"electricity": "2026-10-14T00:00:00+00:00"}, None]
 )
@@ -516,6 +613,7 @@ async def test_next_import_is_when_readings_are_due(
 ) -> None:
     coord = _consumption(hass, tariffs_data={"electricity": object(), "gas": object()})
     with patch(UTCNOW, return_value=TODAY + timedelta(hours=hours)):
+        _just_imported(coord)
         assert coord._next_check(latest) == interval
 
 
@@ -534,6 +632,7 @@ async def test_a_part_day_waits_only_for_the_rest_of_that_day(
     coord = _consumption(hass, tariffs_data={"electricity": object()})
     latest = {"electricity": TODAY - timedelta(hours=10)}
     with patch(UTCNOW, return_value=TODAY + timedelta(hours=hours)):
+        _just_imported(coord)
         assert coord._next_check(latest) == interval
 
 
@@ -546,6 +645,7 @@ async def test_the_day_the_clocks_go_back_is_25_hours(
     coord = _consumption(hass, tariffs_data={"electricity": object()})
     up_to = datetime(2026, 10, 24, 23, tzinfo=UTC)
     with patch(UTCNOW, return_value=up_to + timedelta(hours=13)):
+        _just_imported(coord)
         assert coord._next_check({"electricity": up_to}) == timedelta(hours=24)
 
 

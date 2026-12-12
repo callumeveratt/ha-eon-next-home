@@ -40,6 +40,7 @@ from .const import (
     CONF_STATISTICS_VERSION,
     CONSUMPTION_BACKFILL_DAYS,
     CONSUMPTION_CHECK_INTERVAL,
+    CONSUMPTION_DUE_TOLERANCE,
     CONSUMPTION_OVERLAP_DAYS,
     CONSUMPTION_READINGS_DUE_HOURS,
     CONSUMPTION_RETRY_INTERVAL,
@@ -533,6 +534,9 @@ class EonNextConsumptionCoordinator(
         # (which keeps last_update_success true): the Readings Stale sensors
         # report it as last_import_succeeded
         self.import_failed = False
+        # When each fuel was last imported since HA started, so a check for
+        # one fuel's readings doesn't fetch the other's again
+        self._last_import: dict[str, datetime] = {}
 
     def meter_device_info(self, fuel: str) -> DeviceInfo:
         """Readings belong to the fuel's meter device, like its tariff."""
@@ -548,10 +552,22 @@ class EonNextConsumptionCoordinator(
         async with self._import_lock:
             # Imports from an older version may have gaps, so start them again
             full = self._entry.data.get(CONF_STATISTICS_VERSION, 1) < STATISTICS_VERSION
-            latest: dict[str, datetime | None] = {}
+            previous = self.data or {}
+            now = dt_util.utcnow()
+            # Only the fuels whose readings are due; all of them on the first
+            # import, a full one, or a refresh asked for when none is due
+            due = [
+                fuel
+                for fuel in self.fuels
+                if full
+                or self._due_at(fuel, previous.get(fuel), now)
+                <= now + timedelta(minutes=CONSUMPTION_DUE_TOLERANCE)
+            ] or self.fuels
+            latest = {fuel: previous.get(fuel) for fuel in self.fuels}
             try:
-                for fuel in self.fuels:
+                for fuel in due:
                     latest[fuel] = await self._async_import_fuel(fuel, full)
+                    self._last_import[fuel] = dt_util.utcnow()
             except UpdateFailed as err:
                 # Progress is saved a week at a time, so an hour from now the
                 # import carries on from where it stopped
@@ -573,36 +589,38 @@ class EonNextConsumptionCoordinator(
                 self.hass.config_entries.async_update_entry(self._entry, data=data)
             return latest
 
-    def _next_check(self, latest: dict[str, datetime | None]) -> timedelta:
-        """How long until the next import, from how far each fuel's readings go.
+    def _due_at(self, fuel: str, up_to: datetime | None, now: datetime) -> datetime:
+        """When `fuel` should next be imported, given how far its readings go.
 
-        A fuel's next day of readings is due CONSUMPTION_READINGS_DUE_HOURS
-        after the day "readings up to" falls in ends, so if only part of a day
-        has arrived, the rest is due on the same footing. Once any fuel's is
-        due, it's checked for every CONSUMPTION_CHECK_INTERVAL until it arrives
-        (every CONSUMPTION_STALE_CHECK_INTERVAL while every fuel waiting is
-        stale or has no readings yet); until then, the next import is when the
-        first one is due.
+        Its next day of readings is due CONSUMPTION_READINGS_DUE_HOURS after
+        the day "readings up to" falls in ends, so if only part of a day has
+        arrived, the rest is due on the same footing. Once due, it's checked
+        for every CONSUMPTION_CHECK_INTERVAL until it arrives; if its readings
+        are stale or it has none yet, every CONSUMPTION_STALE_CHECK_INTERVAL.
+        A fuel not imported since HA started is due now.
         """
+        last = self._last_import.get(fuel)
+        if last is None:
+            return now
+        if up_to is None or up_to < now - timedelta(hours=READINGS_STALE_HOURS):
+            return last + timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL)
+        # The end of the day up_to falls in: the next local midnight, in Home
+        # Assistant's time zone like the Previous Day sensors, so a part-day
+        # import waits only for the rest of that day, and the days the clocks
+        # change come out right
+        day_end = dt_util.start_of_local_day(
+            dt_util.as_local(up_to).date() + timedelta(days=1)
+        )
+        next_day = day_end + timedelta(hours=CONSUMPTION_READINGS_DUE_HOURS)
+        if last < next_day:
+            return next_day
+        # Already checked since they were due: again in a while
+        return last + timedelta(minutes=CONSUMPTION_CHECK_INTERVAL)
+
+    def _next_check(self, latest: dict[str, datetime | None]) -> timedelta:
+        """How long until the next import: until the first fuel is due."""
         now = dt_util.utcnow()
-        stale_before = now - timedelta(hours=READINGS_STALE_HOURS)
-        due: list[datetime] = []
-        for fuel in self.fuels:
-            up_to = latest.get(fuel)
-            if up_to is None or up_to < stale_before:
-                due.append(now + timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL))
-            else:
-                # The end of the day up_to falls in: the next local midnight, in
-                # Home Assistant's time zone like the Previous Day sensors, so a
-                # part-day import waits only for the rest of that day, and the
-                # days the clocks change come out right
-                day_end = dt_util.start_of_local_day(
-                    dt_util.as_local(up_to).date() + timedelta(days=1)
-                )
-                next_day = day_end + timedelta(hours=CONSUMPTION_READINGS_DUE_HOURS)
-                if next_day <= now:
-                    next_day = now + timedelta(minutes=CONSUMPTION_CHECK_INTERVAL)
-                due.append(next_day)
+        due = [self._due_at(fuel, latest.get(fuel), now) for fuel in self.fuels]
         if not due:
             return timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL)
         return min(due) - now
