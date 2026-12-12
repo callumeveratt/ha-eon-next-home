@@ -422,11 +422,12 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                     f"{vehicle_id} was left at {nudge}%"
                 ) from err
             except VehicleSwitchedError as err:
-                # The restore was sent to the right car, then E.ON reported another
+                # The restore was sent to the right car, then E.ON reported
+                # another, so whether that car took it is unknown
                 raise HomeAssistantError(
-                    f"Vehicle {vehicle_id} was put back to {target}% after "
-                    f"re-planning, but E.ON Next switched car before that could be "
-                    f"confirmed"
+                    f"Re-planning sent vehicle {vehicle_id} back to {target}%, but "
+                    f"E.ON Next switched car before that could be confirmed, so its "
+                    f"target is unknown"
                 ) from err
             except HomeAssistantError as err:
                 raise HomeAssistantError(

@@ -305,8 +305,8 @@ async def test_replan_says_when_the_restore_couldnt_be_confirmed(make_coord, exp
         await coord.async_replan(expected_vehicle_id=expected)
     assert _sent(mutate) == [("04:00", 95), ("04:00", 100)]
     assert str(raised.value) == (
-        "Vehicle DEV1 was put back to 100% after re-planning, but E.ON Next "
-        "switched car before that could be confirmed"
+        "Re-planning sent vehicle DEV1 back to 100%, but E.ON Next switched car "
+        "before that could be confirmed, so its target is unknown"
     )
 
 
