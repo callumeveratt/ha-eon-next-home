@@ -19,7 +19,7 @@ import aiohttp
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import SERVER_SOFTWARE
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from multidict import CIMultiDict
@@ -1174,7 +1174,7 @@ async def test_set_preferences_sets_every_day_the_same(make_coord) -> None:
     coord = make_coord()
     coord.data = {"devices": [_ev(schedules=_days())]}
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
-        await coord.async_set_preferences("06:15:30", 80)
+        await coord.async_set_preferences("06:15:30", 80, "DEV1")
     mutate.assert_awaited_once()
     mutation, variables = mutate.await_args.args
     assert mutation == MUTATION_SET_DEVICE_PREFS
@@ -1202,7 +1202,7 @@ async def test_set_preferences_does_not_depend_on_the_stored_schedules(
     coord = make_coord()
     coord.data = {"devices": [_ev(schedules=schedules)]}
     with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
-        await coord.async_set_preferences("07:00", 90)
+        await coord.async_set_preferences("07:00", 90, "DEV1")
     sent = mutate.await_args.args[1]["input"]["schedules"]
     assert [s["dayOfWeek"] for s in sent] == [
         "MONDAY",
@@ -1214,26 +1214,6 @@ async def test_set_preferences_does_not_depend_on_the_stored_schedules(
         "SUNDAY",
     ]
     assert {(s["time"], s["max"]) for s in sent} == {("07:00", 90)}
-
-
-async def test_set_preferences_uses_the_stored_id_before_any_data_arrives(
-    make_coord,
-) -> None:
-    coord = make_coord()
-    coord.data = None
-    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
-        await coord.async_set_preferences("07:00", 90)
-    assert mutate.await_args.args[1]["input"]["deviceId"] == "DEV1"
-
-
-async def test_set_preferences_needs_a_device_id(make_coord) -> None:
-    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
-    coord = make_coord(data={**data, "token_expiry": int(time.time()) + 10_000})
-    coord.data = {"devices": []}
-    with patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate:
-        with pytest.raises(HomeAssistantError, match="device ID"):
-            await coord.async_set_preferences("07:00", 90)
-    mutate.assert_not_awaited()
 
 
 DISPATCHES = [
@@ -2003,18 +1983,6 @@ def test_legacy_preferences_exist_when_only_the_weekday_schedule_is_set() -> Non
 
 
 # ── Mutation-testing gaps in the coordinator ───────────────────────────────────
-
-
-async def test_set_preferences_without_a_device_id_says_why(make_coord) -> None:
-    data = {k: v for k, v in BASE_DATA.items() if k != "device_id"}
-    coord = make_coord(data={**data, "token_expiry": int(time.time()) + 10_000})
-    coord.data = {"devices": []}
-    with pytest.raises(HomeAssistantError) as err:
-        await coord.async_set_preferences("07:00", 90)
-    assert (
-        str(err.value)
-        == "Can't set charging preferences: the EV's device ID isn't known yet"
-    )
 
 
 async def test_ocpp_removal_is_remembered_and_logged_with_the_cause(

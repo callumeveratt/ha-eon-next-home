@@ -1,5 +1,8 @@
 set_charge_preferences:
   fields:
+    expected_vehicle_id:
+      selector:
+        text:
     config_entry_id:
       selector:
         config_entry:
@@ -23,6 +26,9 @@ set_charge_preferences:
         boolean:
 replan:
   fields:
+    expected_vehicle_id:
+      selector:
+        text:
     config_entry_id:
       selector:
         config_entry:

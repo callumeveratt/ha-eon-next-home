@@ -313,6 +313,7 @@ EVENT_PLAN_CHANGED = f"{DOMAIN}_plan_changed"
 
 SERVICE_SET_CHARGE_PREFERENCES = "set_charge_preferences"
 SERVICE_REPLAN = "replan"
+ATTR_EXPECTED_VEHICLE_ID = "expected_vehicle_id"
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
 ATTR_TARGET_CHARGE = "target_charge"
 ATTR_READY_BY = "ready_by"
