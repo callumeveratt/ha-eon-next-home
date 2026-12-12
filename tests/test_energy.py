@@ -331,6 +331,63 @@ async def _no_sleep(_seconds: float) -> None:
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
+async def test_a_cost_that_arrives_late_is_repaired_by_the_overlap(
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An hour imported before E.ON priced it is fixed by the next import.
+
+    Until then it counts the cost E.ON had given (none, for the unpriced
+    half-hours); the 3-day overlap re-reads it, and the running total is
+    rebuilt from before the overlap, so it comes out right once priced.
+    """
+    freezer.move_to("2026-11-03T21:00:00+00:00")
+    fake = FakeKraken()
+    first_day = datetime(2026, 10, 7, tzinfo=UTC)
+    fake.readings["electricity"] = _half_hours(first_day, 48 * 26, 0.25, 24.355)
+    fake.readings["gas"] = _half_hours(first_day, 48 * 26, 0.5, 6.28005)
+    # The last three half-hours of the latest day have no cost yet
+    unpriced = fake.readings["electricity"][-3:]
+    priced = [r["metaData"] for r in unpriced]
+    for row in unpriced:
+        row["metaData"] = {"statistics": []}
+    entry = await _setup(hass, fake)
+    await async_wait_recording_done(hass)
+
+    cost_id = statistic_id(ACCOUNT, "electricity", "cost")
+    per_half_hour = 0.25 * 0.24355
+    cost = await _hourly(hass, cost_id)
+    assert cost[-1]["sum"] == pytest.approx(per_half_hour * (48 * 26 - 3), rel=1e-6)
+    assert cost[-1]["state"] == pytest.approx(0.0)
+    assert cost[-2]["state"] == pytest.approx(per_half_hour, abs=1e-4)
+
+    # A day later E.ON has priced them, and the next day has arrived
+    for row, meta in zip(unpriced, priced, strict=True):
+        row["metaData"] = meta
+    fake.readings["electricity"] += _half_hours(
+        first_day + timedelta(days=26), 48, 0.25, 24.355
+    )
+    freezer.move_to("2026-11-04T21:00:00+00:00")
+    data = hass.data[DOMAIN][entry.entry_id]
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=lambda self, q, v=None: fake.query(self, q, v),
+    ):
+        await data.consumption.async_refresh()
+        await hass.async_block_till_done()
+    await async_wait_recording_done(hass)
+
+    cost = await _hourly(hass, cost_id)
+    assert len(cost) == 24 * 27
+    assert cost[24 * 26 - 1]["state"] == pytest.approx(2 * per_half_hour, abs=1e-4)
+    assert cost[-1]["sum"] == pytest.approx(per_half_hour * 48 * 27, rel=1e-6)
+    sums = [r["sum"] for r in cost]
+    assert sums == sorted(sums)
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
 async def test_statistics_backfill_and_overlap(
     recorder_mock,
     hass: HomeAssistant,
