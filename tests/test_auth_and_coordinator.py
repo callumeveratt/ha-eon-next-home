@@ -654,6 +654,49 @@ async def test_token_refresh_turns_a_dropped_connection_into_a_retry(
     assert exc.value.__cause__ is boom
 
 
+@pytest.mark.parametrize(
+    ("boom", "message"),
+    [
+        (TimeoutError(), "Timed out getting a new E.ON Next token"),
+        (
+            aiohttp.ClientResponseError(
+                MagicMock(), (), status=504, message="Gateway Time-out"
+            ),
+            "Token refresh failed — E.ON Next API error 504: Gateway Time-out",
+        ),
+    ],
+)
+async def test_a_slow_or_failing_token_exchange_is_a_token_error(
+    make_coord, boom, message
+) -> None:
+    # Told apart from the query it was for, so a readings import doesn't
+    # treat it as that query being too slow
+    coord = make_coord()
+    with patch.object(coord_mod, "async_obtain_token", AsyncMock(side_effect=boom)):
+        with pytest.raises(coord_mod.TokenRefreshError) as exc:
+            await coord._do_token_refresh()
+    assert str(exc.value) == message
+    assert exc.value.__cause__ is boom
+    assert coord._token == "tok"
+
+
+async def test_a_cdn_block_on_the_token_exchange_still_pauses_requests(
+    make_coord,
+) -> None:
+    coord = make_coord()
+    coord._token_expiry = 0  # due a new token
+    blocked = aiohttp.ClientResponseError(
+        MagicMock(), (), status=403, headers={"Server": "cloudflare"}
+    )
+    with (
+        patch.object(coord_mod, "async_obtain_token", AsyncMock(side_effect=blocked)),
+        patch.object(coord, "_async_reset_session", AsyncMock()),
+        pytest.raises(UpdateFailed, match="^E.ON Next API error 403"),
+    ):
+        await coord._async_graphql("q", {}, mutation=False)
+    assert coord._blocked_until > 0
+
+
 # GraphQL queries ---------------------------------------------------------------------
 
 
@@ -2302,6 +2345,40 @@ async def test_setup_reads_the_account_balance_in_the_background(
     assert balance is not None and balance.state == "123.45"
     renewal = hass.states.get("binary_sensor.e_on_next_energy_tariff_renewal_available")
     assert renewal is not None and renewal.state == "on"
+
+
+async def test_a_token_timeout_is_not_split_like_a_slow_query(hass) -> None:
+    # The token exchange timing out says nothing about the readings query,
+    # which may never have been sent: raised as it is, the range left whole
+    from datetime import UTC, datetime
+
+    from custom_components.eon_next_home import energy
+
+    entry = MockConfigEntry(domain=DOMAIN, unique_id=ACCOUNT, data={**BASE_DATA})
+    entry.add_to_hass(hass)
+    ev = coord_mod.EonNextEVCoordinator(hass, entry)
+    try:
+        coord = energy.EonNextConsumptionCoordinator(hass, entry, ev, MagicMock())
+        start = datetime(2026, 10, 1, tzinfo=UTC)
+        end = start + timedelta(days=7)
+        calls = []
+
+        async def fake_query(property_id, fuel, s, e, limit):
+            calls.append((s, e))
+            err = coord_mod.TokenRefreshError("Timed out getting a new E.ON Next token")
+            err.__cause__ = TimeoutError()
+            raise err
+
+        coord._async_query_measurements = fake_query
+        with (
+            patch.object(energy.asyncio, "sleep", AsyncMock()) as sleep,
+            pytest.raises(coord_mod.TokenRefreshError),
+        ):
+            await coord._async_query_split_on_timeout("1", "gas", start, end, 10)
+        assert calls == [(start, end)]
+        sleep.assert_not_awaited()
+    finally:
+        await ev._session.close()
 
 
 async def test_a_gateway_timeout_on_an_odd_number_of_hours_splits_on_a_whole_hour(

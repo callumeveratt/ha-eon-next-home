@@ -162,6 +162,14 @@ class RidesOutBlips:
         return self.data
 
 
+class TokenRefreshError(UpdateFailed):
+    """Getting a new token failed: a slow or failing token exchange.
+
+    Kept apart from the query it came before (or after a 401), which may never
+    have been sent: a token timeout is no reason to split a readings query.
+    """
+
+
 class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]):
     """Coordinator that owns the API session and keeps tokens fresh."""
 
@@ -907,6 +915,16 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         except aiohttp.ClientConnectionError as err:
             raise UpdateFailed(
                 f"Token refresh failed — connection error: {err}"
+            ) from err
+        except TimeoutError as err:
+            raise TokenRefreshError("Timed out getting a new E.ON Next token") from err
+        except aiohttp.ClientResponseError as err:
+            if is_edge_block(err.status, err.headers or {}):
+                # The CDN: _async_graphql pauses requests for a while
+                raise
+            raise TokenRefreshError(
+                f"Token refresh failed — E.ON Next API error {err.status}: "
+                f"{err.message}"
             ) from err
 
         self._token = token

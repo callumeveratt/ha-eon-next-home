@@ -56,7 +56,12 @@ from .const import (
     TARIFF_ENDING_WARNING_DAYS,
     TARIFF_SCAN_INTERVAL,
 )
-from .coordinator import RATE_LIMIT_ERROR, EonNextEVCoordinator, RidesOutBlips
+from .coordinator import (
+    RATE_LIMIT_ERROR,
+    EonNextEVCoordinator,
+    RidesOutBlips,
+    TokenRefreshError,
+)
 
 if TYPE_CHECKING:
     from .account import EonNextAccountCoordinator
@@ -488,8 +493,11 @@ def _is_gateway_timeout(err: UpdateFailed) -> bool:
     """Whether a failed query was too slow: E.ON's gateway (502/503/504) or ours.
 
     The request timeout (auth.REQUEST_TIMEOUT) can run out before E.ON's
-    gateway gives up, and either way a smaller range is the answer.
+    gateway gives up, and either way a smaller range is the answer. Not when
+    it was getting a token that failed: the query may never have been sent.
     """
+    if isinstance(err, TokenRefreshError):
+        return False
     cause = err.__cause__
     return isinstance(cause, TimeoutError) or (
         isinstance(cause, aiohttp.ClientResponseError)
