@@ -12,8 +12,8 @@ def isolate_interval_store(monkeypatch, tmp_path):
 
     original = IntervalStore.__init__
 
-    def init(self, hass, entry_id):
-        original(self, hass, entry_id)
-        self.path = str(tmp_path / f"intervals_{entry_id}.sqlite3")
+    def init(self, hass, entry_id, account_number=None):
+        original(self, hass, entry_id, account_number)
+        self.path = str(tmp_path / f"intervals_{entry_id}_{account_number}.sqlite3")
 
     monkeypatch.setattr(IntervalStore, "__init__", init)

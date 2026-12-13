@@ -103,8 +103,9 @@ async def test_completeness_includes_properties_without_any_rows(hass):
 
 
 async def test_store_isolated_when_account_changes(hass):
-    day = date(2026, 12, 8)
-    start = datetime(2026, 12, 8, 0, tzinfo=UTC)
+    dt_util.set_default_time_zone(dt_util.get_time_zone("Europe/London"))
+    start = datetime(2026, 12, 8, 12, tzinfo=UTC)
+    day = start.date()
     reading = Reading(start, start + timedelta(minutes=30), 1, 0.2, "p1")
     first = IntervalStore(hass, "same-entry", "account-a")
     second = IntervalStore(hass, "same-entry", "account-b")
@@ -198,7 +199,8 @@ async def test_websocket_query(hass, hass_ws_client, hass_admin_user):
     reconcile = AsyncMock()
     hass.data[DOMAIN] = {
         "test": SimpleNamespace(
-            consumption=SimpleNamespace(intervals=store, async_reconcile_day=reconcile)
+            consumption=SimpleNamespace(intervals=store, async_reconcile_day=reconcile),
+            tariffs=SimpleNamespace(property_ids=[]),
         )
     }
     async_register_interval_query(hass)
