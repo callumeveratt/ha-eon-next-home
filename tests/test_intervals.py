@@ -78,6 +78,43 @@ async def test_pending_zero_gaps_and_property_identity(hass):
     assert empty["cost"] is None
 
 
+async def test_completeness_includes_properties_without_any_rows(hass):
+    dt_util.set_default_time_zone(dt_util.get_time_zone("Europe/London"))
+    day = date(2026, 12, 8)
+    start = dt_util.as_utc(dt_util.start_of_local_day(day))
+    rows = [
+        Reading(
+            start + timedelta(minutes=30 * i),
+            start + timedelta(minutes=30 * (i + 1)),
+            0.5,
+            0.0325,
+            "present",
+        )
+        for i in range(48)
+    ]
+    store = IntervalStore(hass, "test")
+    await store.async_upsert("electricity", rows, rows[-1].end)
+
+    result = await store.async_query_day(day, ["present", "missing"])
+
+    assert not result["usage_complete"]
+    assert not result["cost_complete"]
+    assert len(result["missing_intervals"]["missing"]) == 48
+
+
+async def test_store_isolated_when_account_changes(hass):
+    day = date(2026, 12, 8)
+    start = datetime(2026, 12, 8, 0, tzinfo=UTC)
+    reading = Reading(start, start + timedelta(minutes=30), 1, 0.2, "p1")
+    first = IntervalStore(hass, "same-entry", "account-a")
+    second = IntervalStore(hass, "same-entry", "account-b")
+    await first.async_upsert("electricity", [reading], reading.end)
+
+    assert first.path != second.path
+    assert (await first.async_query_day(day))["has_readings"]
+    assert not (await second.async_query_day(day))["has_readings"]
+
+
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_disabled_hourly_keeps_sensors_and_store(
     recorder_mock, hass, enable_custom_integrations, freezer

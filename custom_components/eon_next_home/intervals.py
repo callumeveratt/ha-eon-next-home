@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, timedelta
@@ -24,10 +25,15 @@ class IntervalStore:
     The cursor is committed atomically with each batch, never before its rows.
     """
 
-    def __init__(self, hass, entry_id):
+    def __init__(self, hass, entry_id, account_number=None):
         self.hass = hass
+        # A reconfigured entry keeps its entry ID. Include a one-way account
+        # fingerprint so changing accounts cannot reuse another account's rows.
+        account_key = hashlib.sha256(str(account_number or "").encode()).hexdigest()[
+            :12
+        ]
         self.path = hass.config.path(
-            ".storage", f"{DOMAIN}_intervals_{entry_id}.sqlite3"
+            ".storage", f"{DOMAIN}_intervals_{entry_id}_{account_key}.sqlite3"
         )
 
     @contextmanager
@@ -141,14 +147,16 @@ class IntervalStore:
             )
         return rows
 
-    async def async_query_day(self, day):
+    async def async_query_day(self, day, expected_properties=None):
         start = dt_util.as_utc(dt_util.start_of_local_day(day))
         end = dt_util.as_utc(dt_util.start_of_local_day(day + timedelta(days=1)))
         rows = await self.hass.async_add_executor_job(self._query, start, end)
         status = await self.async_status("electricity")
         # Explicit gaps: an empty response must never masquerade as zero usage.
         expected = int((end - start).total_seconds() / 1800)
-        properties = sorted({r["property_id"] for r in rows})
+        properties = sorted(
+            set(expected_properties or ()) | {r["property_id"] for r in rows}
+        )
         gaps = {}
         for prop in properties:
             starts = {r["start"] for r in rows if r["property_id"] == prop}
@@ -224,7 +232,9 @@ def async_register_interval_query(hass):
         try:
             if msg["refresh"]:
                 await data.consumption.async_reconcile_day(day)
-            result = await data.consumption.intervals.async_query_day(day)
+            result = await data.consumption.intervals.async_query_day(
+                day, data.tariffs.property_ids
+            )
         except (OSError, sqlite3.Error, UpdateFailed):
             connection.send_error(
                 msg["id"], "store_unavailable", "Interval store unavailable"

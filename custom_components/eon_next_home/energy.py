@@ -559,7 +559,7 @@ class EonNextConsumptionCoordinator(
         # No store object means no database reads, schema creation or extra
         # history walk in the default mode. Retained files are left untouched.
         self.intervals = (
-            IntervalStore(hass, entry.entry_id)
+            IntervalStore(hass, entry.entry_id, self.account_number)
             if mode in (STORAGE_HALF_HOURLY, STORAGE_BOTH)
             else None
         )
