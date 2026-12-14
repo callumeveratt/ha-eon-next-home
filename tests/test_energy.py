@@ -19,7 +19,7 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
-from custom_components.eon_next_home.const import DOMAIN
+from custom_components.eon_next_home.const import DOMAIN, STATISTICS_VERSION
 from custom_components.eon_next_home.energy import _parse_tariff, statistic_id
 
 ACCOUNT = "A-1234ABCD"
@@ -412,6 +412,22 @@ async def test_statistics_backfill_and_overlap(
     assert rows[-1]["sum"] == pytest.approx(0.25 * 48 * 26)
     cost = await _hourly(hass, cost_id)
     assert cost[-1]["sum"] == pytest.approx(0.25 * 48 * 26 * 0.24355, rel=1e-6)
+    # The same, plus each half-hour's share of the 57.143p a day standing charge
+    total_id = statistic_id(ACCOUNT, "electricity", "cost_with_standing_charge")
+    total = await _hourly(hass, total_id)
+    assert len(total) == 24 * 26
+    assert total[0]["state"] == pytest.approx(
+        2 * (0.25 * 0.24355 + 0.0119048), abs=1e-4
+    )
+    assert total[-1]["sum"] == pytest.approx(
+        48 * 26 * (0.25 * 0.24355 + 0.0119048), rel=1e-6
+    )
+    gas_total = await _hourly(
+        hass, statistic_id(ACCOUNT, "gas", "cost_with_standing_charge")
+    )
+    assert gas_total[-1]["sum"] == pytest.approx(
+        48 * 26 * (0.5 * 0.0628005 + 0.0119048), rel=1e-6
+    )
     gas = await _hourly(hass, statistic_id(ACCOUNT, "gas", "consumption"))
     assert gas[-1]["sum"] == pytest.approx(0.5 * 48 * 26)
 
@@ -443,6 +459,12 @@ async def test_statistics_backfill_and_overlap(
     assert rows[-1]["sum"] == pytest.approx(0.25 * 48 * 27 + 0.5)
     sums = [r["sum"] for r in rows]
     assert sums == sorted(sums)  # never decreases across the re-imported boundary
+    # The total carries on from before the overlap too, rather than restarting
+    total = await _hourly(hass, total_id)
+    assert len(total) == 24 * 27
+    assert total[-1]["sum"] == pytest.approx(
+        48 * 27 * (0.25 * 0.24355 + 0.0119048), rel=1e-6
+    )
     assert (
         hass.states.get("sensor.e_on_next_electricity_meter_readings_up_to").state
         == "2026-11-03T00:00:00+00:00"
@@ -463,7 +485,7 @@ async def test_full_reimport_after_upgrade(
     fake.readings["electricity"] = _half_hours(first_day, 48 * 26, 0.25, 24.355)
     entry = await _setup(hass, fake)
     await async_wait_recording_done(hass)
-    assert entry.data["statistics_version"] == 2
+    assert entry.data["statistics_version"] == STATISTICS_VERSION
     data = entry.runtime_data
 
     # Pretend this entry was imported by 1.3.0, with a stale cost
@@ -482,10 +504,17 @@ async def test_full_reimport_after_upgrade(
     await async_wait_recording_done(hass)
 
     assert fake.measurement_calls - calls_before > 4  # walked the whole history again
-    assert entry.data["statistics_version"] == 2
+    assert entry.data["statistics_version"] == STATISTICS_VERSION
     cost = await _hourly(hass, statistic_id(ACCOUNT, "electricity", "cost"))
     assert len(cost) == 24 * 26
     assert cost[-1]["sum"] == pytest.approx(0.25 * 48 * 26 * 0.24355, rel=1e-6)
+    total = await _hourly(
+        hass, statistic_id(ACCOUNT, "electricity", "cost_with_standing_charge")
+    )
+    assert len(total) == 24 * 26
+    assert total[-1]["sum"] == pytest.approx(
+        48 * 26 * (0.25 * 0.24355 + 0.0119048), rel=1e-6
+    )
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108 - _no_sleep is defined below
@@ -537,7 +566,8 @@ async def test_failed_reimport_resumes(
     assert not data.consumption.last_update_success
     assert entry.data["statistics_version"] == 1
     assert entry.data["backfill_progress"] == {
-        "electricity": "2026-10-14T00:00:00+00:00"
+        "statistics_version": STATISTICS_VERSION,
+        "electricity": "2026-10-14T00:00:00+00:00",
     }
 
     # Next run picks up at week 2 instead of starting again
@@ -551,7 +581,7 @@ async def test_failed_reimport_resumes(
         await hass.async_block_till_done()
     await async_wait_recording_done(hass)
     assert data.consumption.last_update_success
-    assert entry.data["statistics_version"] == 2
+    assert entry.data["statistics_version"] == STATISTICS_VERSION
     assert "backfill_progress" not in entry.data
 
     # The resumed probe starts at 14 Oct, so week 1 is not fetched again

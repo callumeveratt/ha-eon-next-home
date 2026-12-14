@@ -202,8 +202,9 @@ CONSUMPTION_RETRY_INTERVAL = 60  # minutes
 READINGS_STALE_HOURS = 96
 
 # Bump to make every install re-import its full history once (e.g. after a
-# fix to how readings are fetched).
-STATISTICS_VERSION = 2
+# fix to how readings are fetched). 3 added the cost including standing charge,
+# which needs the whole history to fill it in.
+STATISTICS_VERSION = 3
 
 # All rates and standing charges are in pence, VAT included.
 _TARIFF_FIELDS = "displayName productCode tariffCode standingCharge isExport"

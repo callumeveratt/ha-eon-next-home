@@ -32,10 +32,10 @@ E.ON Next only receives meter readings once a day, so the data is **1–2 days b
 
 To use it, go to **Settings → Dashboards → Energy**:
 
-1. Under **Electricity grid → Add consumption**, choose **E.ON Next Electricity Consumption**. Under cost, pick **Use an entity tracking the total costs** and choose **E.ON Next Electricity Cost**
-2. Under **Gas consumption**, choose **E.ON Next Gas Consumption** and **E.ON Next Gas Cost** the same way
+1. Under **Electricity grid → Add consumption**, choose **E.ON Next Electricity Consumption**. Under cost, pick **Use an entity tracking the total costs** and choose **E.ON Next Electricity Cost**, or **E.ON Next Electricity Cost Including Standing Charge** (see below)
+2. Under **Gas consumption**, choose **E.ON Next Gas Consumption** and **E.ON Next Gas Cost** (or **E.ON Next Gas Cost Including Standing Charge**) the same way
 
-Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT included. They don't include the standing charge. Recent days will be empty until E.ON Next receives the readings.
+Costs are E.ON Next's own half-hourly figures at your tariff's rates, VAT included. **Cost** is what you paid for the energy you used. **Cost Including Standing Charge** adds the standing charge, so the dashboard's total is closer to your bill. E.ON spreads each day's standing charge across its half-hours, so a half-hour with no reading adds none, and the standing charge on each day is the one E.ON charged then, including across tariff changes. Updating to this version re-imports your history once, so the new statistic covers past days too. Recent days will be empty until E.ON Next receives the readings.
 
 Statistics aren't entity states, so they can't be shown on most cards or used in automations. For that, the **Previous Day Consumption** and **Previous Day Cost** sensors hold the totals for the latest whole day of readings, in your local time, including the 23 and 25 hour days when the clocks change. They have no state class, so they don't appear as Energy dashboard sources and nothing is counted twice. They keep their last value through a restart until the next import finishes. With more than one property on the account (for example the old and new home after moving), the total covers every property, and a day is only shown once each property has a whole day of readings for it.
 

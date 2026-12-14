@@ -87,8 +87,19 @@ def _timeout(status: int = 504) -> UpdateFailed:
     return err
 
 
-def _reading(start: datetime, kwh: float = 1.0, cost: float | None = None) -> Reading:
-    return Reading(start, start + timedelta(minutes=30), kwh, cost)
+def _reading(
+    start: datetime,
+    kwh: float = 1.0,
+    cost: float | None = None,
+    standing_charge: float | None = None,
+) -> Reading:
+    return Reading(
+        start,
+        start + timedelta(minutes=30),
+        kwh,
+        cost,
+        standing_charge=standing_charge,
+    )
 
 
 def _node(start: datetime, value: float = 1.0, pence: float | None = 10.0) -> dict:
@@ -330,6 +341,22 @@ def test_parse_reading_needs_start_end_and_value() -> None:
     assert _parse_reading({**good, "endAt": None}) is None
     assert _parse_reading({**good, "value": None}) is None
     assert _parse_reading({}) is None
+
+
+def test_parse_reading_standing_charge_is_in_pounds_or_none() -> None:
+    node = _node(T0, pence=20)
+    assert _parse_reading(node).standing_charge is None
+    node["metaData"]["statistics"].append(
+        {"type": "STANDING_CHARGE_COST", "costInclTax": {"estimatedAmount": "1.19048"}}
+    )
+    parsed = _parse_reading(node)
+    assert parsed.standing_charge == pytest.approx(0.0119048)
+    assert parsed.cost == pytest.approx(0.2)  # the standing charge isn't added in
+    no_amount = _node(T0, pence=None)
+    no_amount["metaData"]["statistics"].append(
+        {"type": "STANDING_CHARGE_COST", "costInclTax": None}
+    )
+    assert _parse_reading(no_amount).standing_charge is None
 
 
 def test_parse_reading_cost_is_the_consumption_cost_in_pounds_or_none() -> None:
@@ -843,17 +870,44 @@ async def test_saving_backfill_progress_keeps_the_other_fuels_progress(
     hass: HomeAssistant,
 ) -> None:
     entry = _entry(
-        hass, **{CONF_BACKFILL_PROGRESS: {"gas": "2026-10-01T00:00:00+00:00"}}
+        hass,
+        **{
+            CONF_BACKFILL_PROGRESS: {
+                CONF_STATISTICS_VERSION: STATISTICS_VERSION,
+                "gas": "2026-10-01T00:00:00+00:00",
+            }
+        },
     )
     coord = _consumption(hass, entry=entry)
 
     coord._save_backfill_progress("electricity", datetime(2026, 10, 14, 5, tzinfo=UTC))
 
     assert entry.data[CONF_BACKFILL_PROGRESS] == {
+        CONF_STATISTICS_VERSION: STATISTICS_VERSION,
         "gas": "2026-10-01T00:00:00+00:00",
         "electricity": "2026-10-14T05:00:00+00:00",
     }
     assert entry.data["account_number"] == ACCOUNT
+
+
+@pytest.mark.parametrize("old_version", [None, STATISTICS_VERSION - 1])
+async def test_saving_backfill_progress_drops_an_older_versions_progress(
+    hass: HomeAssistant, old_version
+) -> None:
+    """An older re-import's progress for one fuel can't pass as this version's."""
+    old = {"gas": "2026-10-01T00:00:00+00:00"}
+    if old_version is not None:
+        old[CONF_STATISTICS_VERSION] = old_version
+    entry = _entry(hass, **{CONF_BACKFILL_PROGRESS: old})
+    coord = _consumption(hass, entry=entry)
+    assert coord._backfill_progress() == {}
+
+    coord._save_backfill_progress("electricity", datetime(2026, 10, 14, 5, tzinfo=UTC))
+
+    assert entry.data[CONF_BACKFILL_PROGRESS] == {
+        CONF_STATISTICS_VERSION: STATISTICS_VERSION,
+        "electricity": "2026-10-14T05:00:00+00:00",
+    }
 
 
 # ── _write_statistics ──────────────────────────────────────────────────────────
@@ -865,24 +919,32 @@ async def test_write_statistics_sums_hourly_and_rounds(
     coord = _consumption(hass)
     h0, h1 = datetime(2026, 10, 1, 0, tzinfo=UTC), datetime(2026, 10, 1, 1, tzinfo=UTC)
     readings = [
-        _reading(h1, kwh=0.1234567, cost=None),  # out of order, and uncosted
-        _reading(h0 + timedelta(minutes=30), kwh=0.1234567, cost=0.0123456),
-        _reading(h0, kwh=0.1234567, cost=0.0123456),
+        # out of order, and uncosted: only its standing charge counts in the total
+        _reading(h1, kwh=0.1234567, cost=None, standing_charge=0.01192),
+        _reading(
+            h0 + timedelta(minutes=30),
+            kwh=0.1234567,
+            cost=0.0123456,
+            standing_charge=0.01192,
+        ),
+        _reading(h0, kwh=0.1234567, cost=0.0123456),  # no standing charge
     ]
-    sums = {"c": 10.0, "p": 5.0}
+    sums = {"c": 10.0, "p": 5.0, "t": 7.0}
 
     with (
         caplog.at_level(logging.DEBUG, logger=energy.__name__),
         patch.object(energy, "async_add_external_statistics") as add,
     ):
-        coord._write_statistics("gas", readings, sums, "c", "p")
+        coord._write_statistics(
+            "gas", readings, sums, consumption_id="c", cost_id="p", total_id="t"
+        )
 
     assert (
         "Imported 2 hours of E.ON Next gas readings from 2026-10-01 00:00:00+00:00"
         in caplog.messages
     )
 
-    (kwh_call, cost_call) = add.call_args_list
+    (kwh_call, cost_call, total_call) = add.call_args_list
     assert kwh_call.args[0] is hass
     assert kwh_call.args[1] == _metadata(
         "c", "E.ON Next Gas Consumption", UnitOfEnergy.KILO_WATT_HOUR, "energy"
@@ -901,7 +963,35 @@ async def test_write_statistics_sums_hourly_and_rounds(
             "sum": 5.0247,
         },  # no cost for this hour adds nothing
     ]
-    assert sums == {"c": pytest.approx(10.3703701), "p": pytest.approx(5.0246912)}
+    assert total_call.args[0] is hass
+    assert total_call.args[1] == _metadata(
+        "t", "E.ON Next Gas Cost Including Standing Charge", "GBP", None
+    )
+    assert total_call.args[2] == [
+        {"start": h0, "state": 0.0366, "sum": 7.0366},
+        {"start": h1, "state": 0.0119, "sum": 7.0485},
+    ]
+    assert sums == {
+        "c": pytest.approx(10.3703701),
+        "p": pytest.approx(5.0246912),
+        "t": pytest.approx(7.0485312),
+    }
+
+
+async def test_write_statistics_an_hour_with_no_cost_or_standing_charge_adds_nothing(
+    hass: HomeAssistant,
+) -> None:
+    coord = _consumption(hass)
+    h0 = datetime(2026, 10, 1, 0, tzinfo=UTC)
+    sums = {"c": 1.0, "p": 2.0, "t": 3.0}
+
+    with patch.object(energy, "async_add_external_statistics") as add:
+        coord._write_statistics(
+            "gas", [_reading(h0)], sums, consumption_id="c", cost_id="p", total_id="t"
+        )
+
+    assert add.call_args_list[2].args[2] == [{"start": h0, "state": 0.0, "sum": 3.0}]
+    assert sums["t"] == 3.0
 
 
 # ── _async_query_measurements ──────────────────────────────────────────────────
@@ -1513,6 +1603,48 @@ async def test_import_warns_how_many_half_hours_had_no_cost(
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_import_warns_how_many_half_hours_had_no_standing_charge(
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+    caplog,
+) -> None:
+    freezer.move_to("2026-11-03T21:00:00+00:00")
+    fake = FakeKraken()
+    # 15 days across three weekly chunks, each costed but with no standing charge
+    fake.readings["electricity"] = [
+        {
+            **r,
+            "metaData": {
+                "statistics": [
+                    s
+                    for s in r["metaData"]["statistics"]
+                    if s["type"] != "STANDING_CHARGE_COST"
+                ]
+            },
+        }
+        for r in _half_hours(datetime(2026, 10, 7, tzinfo=UTC), 48 * 15, 0.25, 24.355)
+    ]
+    with caplog.at_level(logging.WARNING, logger=energy.__name__):
+        await _setup(hass, fake)
+        await async_wait_recording_done(hass)
+
+    assert (
+        "E.ON Next returned 720 of 720 electricity half-hours without a standing "
+        "charge; they add none to the cost including standing charge" in caplog.text
+    )
+    assert "without a cost" not in caplog.text
+    assert "gas half-hours without a standing charge" not in caplog.text
+    # ...and the total is then just the usage cost
+    total = await _hourly(
+        hass, statistic_id(ACCOUNT, "electricity", "cost_with_standing_charge")
+    )
+    assert len(total) == 24 * 15
+    assert total[-1]["sum"] == pytest.approx(0.25 * 48 * 15 * 0.24355, abs=1e-3)
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_an_import_with_nothing_new_keeps_the_previous_data_up_to_date_sensor(
     recorder_mock,
     hass: HomeAssistant,
@@ -1588,6 +1720,7 @@ def _batches(*batches):
 
 CONSUMPTION_ID = statistic_id(ACCOUNT, "electricity", "consumption")
 COST_ID = statistic_id(ACCOUNT, "electricity", "cost")
+TOTAL_ID = statistic_id(ACCOUNT, "electricity", "cost_with_standing_charge")
 NOW = datetime(2026, 11, 3, 21, 47, 13, 654321, tzinfo=UTC)
 
 
@@ -1595,8 +1728,16 @@ async def test_a_first_import_backfills_from_midnight_730_days_ago(
     hass: HomeAssistant, caplog
 ) -> None:
     coord = _consumption(hass)
-    coord._async_iter_readings = _batches()
-    coord._async_sums_before = AsyncMock()
+    coord._async_iter_readings = _batches(
+        (NOW, [_reading(datetime(2026, 10, 1, tzinfo=UTC))])
+    )
+    # Statistics from before the backfill (left by an earlier import that
+    # reached further back) carry on; one with none before starts at 0
+    coord._async_sums_before = AsyncMock(return_value={CONSUMPTION_ID: 50.0})
+    written = []
+    coord._write_statistics = MagicMock(
+        side_effect=lambda *args, **_ids: written.append(dict(args[2]))
+    )
     instance, job = _instance({})
 
     with (
@@ -1604,15 +1745,19 @@ async def test_a_first_import_backfills_from_midnight_730_days_ago(
         patch.object(energy, "get_instance", return_value=instance),
         patch.object(energy.dt_util, "utcnow", return_value=NOW),
     ):
-        assert await coord._async_import_fuel("electricity", False) is None
+        await coord._async_import_fuel("electricity", False)
 
     job.assert_awaited_once_with(
         energy.get_last_statistics, hass, 1, CONSUMPTION_ID, True, {"sum"}
     )
+    backfill_from = datetime(2024, 11, 3, tzinfo=UTC)
     coord._async_iter_readings.assert_called_once_with(
-        "electricity", datetime(2024, 11, 3, tzinfo=UTC), NOW
+        "electricity", backfill_from, NOW
     )
-    coord._async_sums_before.assert_not_awaited()
+    coord._async_sums_before.assert_awaited_once_with(
+        backfill_from, {CONSUMPTION_ID, COST_ID, TOTAL_ID}
+    )
+    assert written == [{CONSUMPTION_ID: 50.0, COST_ID: 0.0, TOTAL_ID: 0.0}]
     assert (
         "Backfilling E.ON Next electricity readings; this can take a minute"
         in caplog.messages
@@ -1630,11 +1775,11 @@ async def test_a_later_import_overlaps_the_last_statistic_and_continues_its_sums
         (T0 + timedelta(days=14), [_reading(early_end - timedelta(minutes=30))]),
     )
     coord._async_sums_before = AsyncMock(
-        return_value={CONSUMPTION_ID: 100.0, COST_ID: 20.0}
+        return_value={CONSUMPTION_ID: 100.0, COST_ID: 20.0, TOTAL_ID: 30.0}
     )
     written = []
     coord._write_statistics = MagicMock(
-        side_effect=lambda *args: written.append(dict(args[2]))
+        side_effect=lambda *args, **_ids: written.append(dict(args[2]))
     )
     instance, _job = _instance({CONSUMPTION_ID: [{"start": T0.timestamp()}]})
 
@@ -1646,10 +1791,15 @@ async def test_a_later_import_overlaps_the_last_statistic_and_continues_its_sums
 
     fetch_from = T0 - timedelta(days=3)
     coord._async_sums_before.assert_awaited_once_with(
-        fetch_from, {CONSUMPTION_ID, COST_ID}
+        fetch_from, {CONSUMPTION_ID, COST_ID, TOTAL_ID}
     )
     coord._async_iter_readings.assert_called_once_with("electricity", fetch_from, NOW)
-    assert written == [{CONSUMPTION_ID: 100.0, COST_ID: 20.0}] * 2
+    assert written == [{CONSUMPTION_ID: 100.0, COST_ID: 20.0, TOTAL_ID: 30.0}] * 2
+    assert coord._write_statistics.call_args.kwargs == {
+        "consumption_id": CONSUMPTION_ID,
+        "cost_id": COST_ID,
+        "total_id": TOTAL_ID,
+    }
     assert latest == late_end  # the latest end, even if a later batch ends earlier
 
 
@@ -1657,7 +1807,13 @@ async def test_a_resumed_full_import_continues_from_its_saved_progress(
     hass: HomeAssistant, caplog
 ) -> None:
     entry = _entry(
-        hass, **{CONF_BACKFILL_PROGRESS: {"electricity": "2026-10-14T00:00:00+00:00"}}
+        hass,
+        **{
+            CONF_BACKFILL_PROGRESS: {
+                CONF_STATISTICS_VERSION: STATISTICS_VERSION,
+                "electricity": "2026-10-14T00:00:00+00:00",
+            }
+        },
     )
     coord = _consumption(hass, entry=entry)
     coord._async_iter_readings = _batches()
@@ -1672,10 +1828,47 @@ async def test_a_resumed_full_import_continues_from_its_saved_progress(
         await coord._async_import_fuel("electricity", True)
 
     resume = datetime(2026, 10, 14, tzinfo=UTC)
-    coord._async_sums_before.assert_awaited_once_with(resume, {CONSUMPTION_ID, COST_ID})
+    coord._async_sums_before.assert_awaited_once_with(
+        resume, {CONSUMPTION_ID, COST_ID, TOTAL_ID}
+    )
     coord._async_iter_readings.assert_called_once_with("electricity", resume, NOW)
     job.assert_not_awaited()  # it did not go looking for the last statistic
     assert (
         "Resuming E.ON Next electricity backfill from 2026-10-14 00:00:00+00:00"
         in caplog.messages
     )
+
+
+async def test_a_full_import_ignores_an_older_versions_progress(
+    hass: HomeAssistant, caplog
+) -> None:
+    """Progress saved before this version starts the re-import again.
+
+    The weeks an older re-import wrote lack the cost including standing
+    charge, so resuming after them would leave it missing for good.
+    """
+    entry = _entry(
+        hass,
+        **{
+            CONF_BACKFILL_PROGRESS: {
+                CONF_STATISTICS_VERSION: STATISTICS_VERSION - 1,
+                "electricity": "2026-10-14T00:00:00+00:00",
+            }
+        },
+    )
+    coord = _consumption(hass, entry=entry)
+    coord._async_iter_readings = _batches()
+    coord._async_sums_before = AsyncMock(return_value={})
+    instance, _job = _instance({})
+
+    with (
+        caplog.at_level(logging.INFO, logger=energy.__name__),
+        patch.object(energy, "get_instance", return_value=instance),
+        patch.object(energy.dt_util, "utcnow", return_value=NOW),
+    ):
+        await coord._async_import_fuel("electricity", True)
+
+    coord._async_iter_readings.assert_called_once_with(
+        "electricity", datetime(2024, 11, 3, tzinfo=UTC), NOW
+    )
+    assert "Resuming" not in caplog.text

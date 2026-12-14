@@ -79,6 +79,8 @@ _LOGGER = logging.getLogger(__name__)
 
 FUELS = ("electricity", "gas")
 CURRENCY = "GBP"
+# Statistic ID suffix for each fuel's cost with the standing charge added
+STANDING_CHARGE_KIND = "cost_with_standing_charge"
 
 
 @dataclass
@@ -395,6 +397,20 @@ class Reading:
     cost: float | None  # GBP, VAT included, excluding standing charge
     # Which property the reading is for, so each one's days are tracked separately
     property_id: str = field(default="", compare=False)
+    # GBP, VAT included: this half-hour's share of the day's standing charge
+    standing_charge: float | None = None
+
+
+def _pounds(statistics: list[dict[str, Any]], kind: str) -> float | None:
+    """The amount of one of a reading's statistics, in pounds (E.ON sends pence)."""
+    return next(
+        (
+            float(s["costInclTax"]["estimatedAmount"]) / 100
+            for s in statistics
+            if s.get("type") == kind and s.get("costInclTax")
+        ),
+        None,
+    )
 
 
 def _parse_reading(node: dict[str, Any]) -> Reading | None:
@@ -408,16 +424,13 @@ def _parse_reading(node: dict[str, Any]) -> Reading | None:
     )
     if not start or not end or node.get("value") is None:
         return None
-    cost = next(
-        (
-            float(s["costInclTax"]["estimatedAmount"]) / 100
-            for s in (node.get("metaData") or {}).get("statistics") or []
-            if s.get("type") == "CONSUMPTION_COST" and s.get("costInclTax")
-        ),
-        None,
-    )
+    statistics = (node.get("metaData") or {}).get("statistics") or []
     return Reading(
-        dt_util.as_utc(start), dt_util.as_utc(end), float(node["value"]), cost
+        dt_util.as_utc(start),
+        dt_util.as_utc(end),
+        float(node["value"]),
+        _pounds(statistics, "CONSUMPTION_COST"),
+        standing_charge=_pounds(statistics, "STANDING_CHARGE_COST"),
     )
 
 
@@ -688,10 +701,25 @@ class EonNextConsumptionCoordinator(
             return timedelta(minutes=CONSUMPTION_STALE_CHECK_INTERVAL)
         return min(due) - now
 
+    def _backfill_progress(self) -> dict[str, Any]:
+        """How far this version's full re-import has got, per fuel.
+
+        Progress saved by an older version's re-import is ignored: the
+        statistics it wrote lack anything added since, such as the cost
+        including standing charge, so this one starts again from the beginning.
+        """
+        progress = self._entry.data.get(CONF_BACKFILL_PROGRESS) or {}
+        if progress.get(CONF_STATISTICS_VERSION) != STATISTICS_VERSION:
+            return {}
+        return progress
+
     def _save_backfill_progress(self, fuel: str, done_until: datetime) -> None:
         """Record that a full re-import of `fuel` is written up to `done_until`."""
-        progress = dict(self._entry.data.get(CONF_BACKFILL_PROGRESS) or {})
-        progress[fuel] = done_until.isoformat()
+        progress = {
+            **self._backfill_progress(),
+            CONF_STATISTICS_VERSION: STATISTICS_VERSION,
+            fuel: done_until.isoformat(),
+        }
         self.hass.config_entries.async_update_entry(
             self._entry, data={**self._entry.data, CONF_BACKFILL_PROGRESS: progress}
         )
@@ -705,16 +733,17 @@ class EonNextConsumptionCoordinator(
         """
         consumption_id = statistic_id(self.account_number, fuel, "consumption")
         cost_id = statistic_id(self.account_number, fuel, "cost")
+        total_id = statistic_id(self.account_number, fuel, STANDING_CHARGE_KIND)
+        stat_ids = {consumption_id, cost_id, total_id}
         now = dt_util.utcnow()
 
         resume_from = None  # pragma: no mutate: None and "" are both falsy
         if full:
-            saved = (self._entry.data.get(CONF_BACKFILL_PROGRESS) or {}).get(fuel)
+            saved = self._backfill_progress().get(fuel)
             resume_from = dt_util.parse_datetime(saved) if saved else None
 
         if resume_from:
             fetch_from = resume_from
-            bases = await self._async_sums_before(fetch_from, {consumption_id, cost_id})
             _LOGGER.info("Resuming E.ON Next %s backfill from %s", fuel, fetch_from)
         else:
             last = await get_instance(self.hass).async_add_executor_job(
@@ -725,33 +754,38 @@ class EonNextConsumptionCoordinator(
                     last[consumption_id][0]["start"]
                 )
                 fetch_from = last_start - timedelta(days=CONSUMPTION_OVERLAP_DAYS)
-                bases = await self._async_sums_before(
-                    fetch_from, {consumption_id, cost_id}
-                )
             else:
                 fetch_from = (now - timedelta(days=CONSUMPTION_BACKFILL_DAYS)).replace(
                     hour=0, minute=0, second=0, microsecond=0
                 )
-                bases = {}
                 _LOGGER.info(
                     "Backfilling E.ON Next %s readings; this can take a minute", fuel
                 )
-
-        sums = {
-            consumption_id: bases.get(consumption_id, 0.0),
-            cost_id: bases.get(cost_id, 0.0),
-        }
+        # Carry on from any statistics already written before fetch_from: on a
+        # full re-import too, as readings older than the backfill can be left
+        # from an earlier one, and a sum starting again at zero after them would
+        # show as a huge negative hour. A statistic with nothing before starts at 0
+        bases = await self._async_sums_before(fetch_from, stat_ids)
+        sums = {stat: bases.get(stat, 0.0) for stat in stat_ids}
         latest: datetime | None = None
-        total = uncosted = 0
+        total = uncosted = no_standing_charge = 0
         days: dict[date, DayTotal] = {}
         async for window_end, readings in self._async_iter_readings(
             fuel, fetch_from, now
         ):
             total += len(readings)
             uncosted += sum(r.cost is None for r in readings)
+            no_standing_charge += sum(r.standing_charge is None for r in readings)
             _tally_days(days, readings)
             if readings:
-                self._write_statistics(fuel, readings, sums, consumption_id, cost_id)
+                self._write_statistics(
+                    fuel,
+                    readings,
+                    sums,
+                    consumption_id=consumption_id,
+                    cost_id=cost_id,
+                    total_id=total_id,
+                )
                 batch_end = max(r.end for r in readings)
                 latest = batch_end if latest is None else max(latest, batch_end)
             if full:
@@ -763,6 +797,14 @@ class EonNextConsumptionCoordinator(
                 "E.ON Next returned %d of %d %s half-hours without a cost; "
                 "they are imported with no cost",
                 uncosted,
+                total,
+                fuel,
+            )
+        if no_standing_charge:
+            _LOGGER.warning(
+                "E.ON Next returned %d of %d %s half-hours without a standing "
+                "charge; they add none to the cost including standing charge",
+                no_standing_charge,
                 total,
                 fuel,
             )
@@ -779,24 +821,37 @@ class EonNextConsumptionCoordinator(
         fuel: str,
         readings: list[Reading],
         sums: dict[str, float],
+        *,
         consumption_id: str,
         cost_id: str,
+        total_id: str,
     ) -> None:
-        """Write one batch of readings as hourly statistics, advancing `sums`."""
+        """Write one batch of readings as hourly statistics, advancing `sums`.
+
+        `total_id` is the cost including the standing charge, which E.ON
+        spreads over the day's half-hours: a half-hour with no reading adds
+        none of it.
+        """
         # Long-term statistics are hourly, so add each pair of half-hours together
         hourly_kwh: dict[datetime, float] = defaultdict(float)
         hourly_cost: dict[datetime, float] = defaultdict(float)
+        hourly_total: dict[datetime, float] = defaultdict(float)
         for reading in readings:
             hour = _floor_hour(reading.start)
             hourly_kwh[hour] += reading.kwh
             if reading.cost is not None:
                 hourly_cost[hour] += reading.cost
+                hourly_total[hour] += reading.cost
+            if reading.standing_charge is not None:
+                hourly_total[hour] += reading.standing_charge
 
         kwh_rows: list[StatisticData] = []
         cost_rows: list[StatisticData] = []
+        total_rows: list[StatisticData] = []
         for hour in sorted(hourly_kwh):
             sums[consumption_id] += hourly_kwh[hour]
             sums[cost_id] += hourly_cost.get(hour, 0.0)
+            sums[total_id] += hourly_total.get(hour, 0.0)
             kwh_rows.append(
                 StatisticData(
                     start=hour,
@@ -809,6 +864,13 @@ class EonNextConsumptionCoordinator(
                     start=hour,
                     state=round(hourly_cost.get(hour, 0.0), 4),
                     sum=round(sums[cost_id], 4),
+                )
+            )
+            total_rows.append(
+                StatisticData(
+                    start=hour,
+                    state=round(hourly_total.get(hour, 0.0), 4),
+                    sum=round(sums[total_id], 4),
                 )
             )
 
@@ -827,6 +889,16 @@ class EonNextConsumptionCoordinator(
             self.hass,
             _metadata(cost_id, f"E.ON Next {label} Cost", CURRENCY, None),
             cost_rows,
+        )
+        async_add_external_statistics(
+            self.hass,
+            _metadata(
+                total_id,
+                f"E.ON Next {label} Cost Including Standing Charge",
+                CURRENCY,
+                None,
+            ),
+            total_rows,
         )
         _LOGGER.debug(
             "Imported %d hours of E.ON Next %s readings from %s",
