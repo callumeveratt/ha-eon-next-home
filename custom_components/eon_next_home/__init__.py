@@ -22,7 +22,10 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.typing import ConfigType
-from homeassistant.helpers.update_coordinator import UpdateFailed
+from homeassistant.helpers.update_coordinator import (
+    DataUpdateCoordinator,
+    UpdateFailed,
+)
 
 from .account import EonNextAccountCoordinator
 from .const import (
@@ -39,10 +42,12 @@ from .const import (
 )
 from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
 from .energy import (
+    FUELS,
     EonNextConfigEntry,
     EonNextConsumptionCoordinator,
     EonNextData,
     EonNextTariffCoordinator,
+    meter_identifier,
     tariff_ending_issue_id,
 )
 from .history import EonNextChargingHistoryCoordinator
@@ -245,6 +250,26 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+def _reload_when_back(
+    hass: HomeAssistant,
+    entry: EonNextConfigEntry,
+    coordinator: DataUpdateCoordinator[Any],
+    is_back: Callable[[], bool],
+) -> None:
+    """Reload the entry once something whose entities aren't there turns up."""
+    reloading = False  # pragma: no mutate: None is falsy like False
+
+    @callback
+    def _check() -> None:
+        nonlocal reloading
+        if is_back() and not reloading:
+            reloading = True
+            _LOGGER.info("Reloading to add entities for a car or meter on the account")
+            hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+
+    entry.async_on_unload(coordinator.async_add_listener(_check))
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> bool:
     """Set up E.ON Next Home from a config entry."""
     coordinator = EonNextEVCoordinator(hass, entry)
@@ -286,19 +311,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> b
     if not coordinator.has_ev:
         # The EV entities are only created when an EV exists, so reload once one
         # shows up. The listener also keeps the EV coordinator polling.
-        reloading = False  # pragma: no mutate: None is falsy like False
-
-        @callback
-        def _reload_when_ev_appears() -> None:
-            nonlocal reloading
-            if coordinator.has_ev and not reloading:
-                reloading = True
-                _LOGGER.info(
-                    "An EV has appeared on the account; reloading to add its entities"
-                )
-                hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
-
-        entry.async_on_unload(coordinator.async_add_listener(_reload_when_ev_appears))
+        _reload_when_back(hass, entry, coordinator, lambda: coordinator.has_ev)
     else:
         # History is extra information, so don't hold up setup for it: its sensors
         # show unknown until the first answer, and a failure just retries on schedule
@@ -352,25 +365,44 @@ async def async_unload_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> 
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: EonNextConfigEntry, device: dr.DeviceEntry
 ) -> bool:
-    """Let the user delete a device only once none of our entities use it.
+    """Let the user delete a device only once nothing on the account uses it.
 
-    A device is left behind when, say, the account stops taking gas: its
-    entities stay in the registry but are no longer offered, so a device with
-    none of the current entities on it is safe to delete. Disabled entities
-    count, as they are still offered. While the entry isn't loaded we can't
-    tell which are current, so nothing can be deleted then.
+    A device is left behind when, say, the account stops taking gas. One with
+    none of the entities offered at setup on it is safe to delete; disabled
+    entities count, as they are still offered. A meter or car that has gone
+    since setup still has offered entities, so the latest data is asked too,
+    and the entry is reloaded if it comes back. While the entry isn't loaded
+    we can't tell what is current, so nothing can be deleted then.
     """
     if entry.state is not ConfigEntryState.LOADED:
         return False
-    offered = entry.runtime_data.offered
+    data = entry.runtime_data
     registered = er.async_entries_for_device(
         er.async_get(hass), device.id, include_disabled_entities=True
     )
-    return not any(
-        e.unique_id in offered
+    if not any(
+        e.unique_id in data.offered
         for e in registered
         if e.config_entry_id == entry.entry_id
-    )
+    ):
+        return True
+    account = data.ev.account_number
+    sources: list[
+        tuple[tuple[str, str], DataUpdateCoordinator[Any], Callable[[], bool]]
+    ] = [((DOMAIN, account), data.ev, lambda: data.ev.has_ev)]
+    sources += [
+        (
+            meter_identifier(account, fuel),
+            data.tariffs,
+            lambda fuel=fuel: fuel in data.consumption.fuels,
+        )
+        for fuel in FUELS
+    ]
+    for identifier, coordinator, supplied in sources:
+        if identifier in device.identifiers and not supplied():
+            _reload_when_back(hass, entry, coordinator, supplied)
+            return True
+    return False
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> None:

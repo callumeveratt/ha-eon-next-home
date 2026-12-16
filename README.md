@@ -385,7 +385,7 @@ The integration's device is called **E.ON Next**, so its entities are named e.g.
 
 ### Removing an old device
 
-If the integration stops providing a device, for example the gas meter after your account stops taking gas, the device stays with its entities showing as unavailable. To remove it, open the device in **Settings → Devices & Services → E.ON Next Home** and choose **⋮ → Delete**. Only a device none of the integration's current entities use can be deleted, and only while the integration is loaded. Your Energy dashboard history isn't affected.
+If the integration stops providing a device, for example the gas meter after your account stops taking gas, the device stays with its entities showing as unavailable. To remove it, open the device in **Settings → Devices & Services → E.ON Next Home** and choose **⋮ → Delete**. You don't need to reload first: a meter or car can be deleted once the integration's latest data no longer includes it, which for a meter can take up to an hour. If it comes back, the integration reloads to add it again. A device still in use can't be deleted, and nothing can while the integration isn't loaded. Your Energy dashboard history isn't affected.
 
 ### Removing the integration
 

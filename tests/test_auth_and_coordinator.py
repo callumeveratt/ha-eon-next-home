@@ -2388,6 +2388,80 @@ async def test_two_switch_actions_reach_eon_one_after_the_other(
     assert most == 1
 
 
+class _KrakenChanging(_KrakenEV):
+    """An account whose car and gas supply can go, and come back, between polls."""
+
+    gas = True
+
+    async def query(self, _self, query, variables=None):
+        answer = await super().query(_self, query, variables)
+        if "GetTariffs" in query and not self.gas:
+            return {"account": {**answer["account"], "gasAgreements": []}}
+        return answer
+
+
+def _device(hass, entry, suffix):
+    from homeassistant.helpers import device_registry as dr
+
+    identifier = (DOMAIN, f"{entry.data['account_number']}{suffix}")
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    return next(d for d in devices if identifier in d.identifiers)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [("_gas_meter", "gas", "tariffs"), ("", "ev_linked", "ev")],
+)
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_a_meter_or_car_that_goes_can_be_deleted_without_a_reload(
+    recorder_mock, hass, enable_custom_integrations, case
+) -> None:
+    """And if it comes back, the entry reloads to add its entities again."""
+    suffix, attribute, coordinator = case
+    from homeassistant.helpers import device_registry as dr
+
+    fake = _KrakenChanging()
+    entry = _integration_entry(hass)
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=lambda self, q, v=None: fake.query(self, q, v),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        data = entry.runtime_data
+        source = getattr(data, coordinator)
+        device = _device(hass, entry, suffix)
+
+        async def _can_delete(wanted):
+            return await integration.async_remove_config_entry_device(
+                hass, entry, wanted
+            )
+
+        assert not await _can_delete(device)
+
+        setattr(fake, attribute, False)
+        await source.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        # Only what has gone can be deleted, and nothing has been reloaded
+        assert entry.runtime_data is data
+        assert not await _can_delete(_device(hass, entry, "_electricity_meter"))
+        assert not await _can_delete(_device(hass, entry, "_energy"))
+        assert await _can_delete(device)
+        dr.async_get(hass).async_remove_device(device.id)
+        await hass.async_block_till_done()
+
+        # Still gone at the next poll, so still no reload
+        await source.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.runtime_data is data
+
+        setattr(fake, attribute, True)
+        await source.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.runtime_data is not data
+        assert _device(hass, entry, suffix)
+
+
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_an_account_with_no_ev_still_sets_up_without_ev_entities(
     recorder_mock, hass, enable_custom_integrations
