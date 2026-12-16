@@ -2463,6 +2463,42 @@ async def test_a_meter_or_car_that_goes_can_be_deleted_without_a_reload(
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_a_meter_gone_at_setup_is_added_when_it_comes_back(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    """Say gas stopped, Home Assistant restarted and the meter was deleted."""
+    from homeassistant.helpers import device_registry as dr
+
+    fake = _KrakenChanging()
+    entry = _integration_entry(hass)
+    with patch(
+        "custom_components.eon_next_home.coordinator.EonNextEVCoordinator.async_graphql_query",
+        new=lambda self, q, v=None: fake.query(self, q, v),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        fake.gas = False
+        await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        data = entry.runtime_data
+        device = _device(hass, entry, "_gas_meter")
+        assert await integration.async_remove_config_entry_device(hass, entry, device)
+        dr.async_get(hass).async_remove_device(device.id)
+        await hass.async_block_till_done()
+
+        # Still gone at the next poll, so no reload
+        await data.tariffs.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.runtime_data is data
+
+        fake.gas = True
+        await data.tariffs.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entry.runtime_data is not data
+        assert _device(hass, entry, "_gas_meter")
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
 async def test_an_account_with_no_ev_still_sets_up_without_ev_entities(
     recorder_mock, hass, enable_custom_integrations
 ) -> None:

@@ -299,6 +299,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> b
         hass, consumption.async_refresh(), f"{DOMAIN}_consumption_import"
     )
 
+    # Likewise a fuel's entities only exist if it's supplied, so watch for one
+    # that isn't: it may be new, or back after its device was deleted
+    for fuel in FUELS:
+        if fuel not in consumption.fuels:
+            _reload_when_back(
+                hass, entry, tariffs, lambda fuel=fuel: fuel in consumption.fuels
+            )
+
     # The balance and payments are extra information too: like the history
     # below, they're unknown until the first answer rather than holding up setup
     account = EonNextAccountCoordinator(hass, coordinator)
