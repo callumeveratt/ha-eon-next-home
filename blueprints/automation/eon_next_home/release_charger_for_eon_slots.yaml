@@ -1,0 +1,137 @@
+blueprint:
+  name: E.ON Next - release the charger for E.ON's slots
+  description: >-
+    For a charger you keep paused (or on a schedule) so the car doesn't charge
+    at the full rate, while E.ON controls the car itself. E.ON can start and
+    stop the car, but not a charger that's paused, so its cheap slots pass
+    with nothing charging.
+
+
+    When an E.ON slot starts, or a car is plugged in during one, and the
+    charger is paused, this resumes it, then E.ON starts and stops the car
+    itself. It tries again every few minutes, up to a limit, until the car is
+    charging or the slot has ended. It never pauses the charger, and a pause
+    you make yourself later in the slot is left alone, unless E.ON's slot
+    sensor goes unavailable and comes back during the slot: then it's treated
+    as a slot starting, so a slot isn't missed while E.ON was unreachable.
+
+
+    Not needed if E.ON controls your charger directly.
+  domain: automation
+  source_url: https://github.com/callumeveratt/ha-eon-next-home/blob/master/blueprints/automation/eon_next_home/release_charger_for_eon_slots.yaml
+  input:
+    slot_active:
+      name: Smart Charge Slot Active
+      description: E.ON Next's Smart Charge Slot Active binary sensor.
+      selector:
+        entity:
+          filter:
+            - integration: eon_next_home
+              domain: binary_sensor
+    charger_status:
+      name: Charger status
+      description: >-
+        The charger's status sensor (for example "Status" from the Easee
+        integration).
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    unplugged_state:
+      name: Unplugged state
+      description: The status the charger shows with no car plugged in.
+      default: disconnected
+      selector:
+        text:
+    paused_states:
+      name: Paused states
+      description: >-
+        The statuses the charger shows with a car plugged in that isn't
+        charging because the charger is paused or waiting.
+      default:
+        - awaiting_start
+        - ready_to_charge
+      selector:
+        select:
+          options: []
+          multiple: true
+          custom_value: true
+    charging_state:
+      name: Charging state
+      description: The status the charger shows while charging.
+      default: charging
+      selector:
+        text:
+    resume_charging:
+      name: Resume charging
+      description: >-
+        What resumes the charger (for example the Easee "resume" action
+        command).
+      selector:
+        action: {}
+    attempts:
+      name: Attempts
+      description: How many times to try, 3 minutes apart.
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 10
+
+# A car plugged in while an earlier run is still trying starts afresh, so
+# it's released at once with every attempt still to come
+mode: restart
+
+triggers:
+  # From any state, so a slot that started while E.ON was unavailable is
+  # still caught when the sensor comes back
+  - trigger: state
+    entity_id: !input slot_active
+    to: "on"
+  # A car plugged in while a slot is running
+  - trigger: state
+    entity_id: !input charger_status
+    from: !input unplugged_state
+
+variables:
+  slot_entity: !input slot_active
+  status_entity: !input charger_status
+  paused: !input paused_states
+  charging: !input charging_state
+  tries: !input attempts
+
+conditions:
+  - condition: template
+    value_template: "{{ is_state(slot_entity, 'on') }}"
+
+actions:
+  - repeat:
+      sequence:
+        # Before each attempt, wait for the charger to show paused: it may be
+        # preparing, or unavailable for a while. As long as the slot lasts,
+        # so only real resumes count as attempts.
+        - wait_template: >-
+            {{ states(status_entity) in paused
+               or states(status_entity) == charging
+               or not is_state(slot_entity, 'on') }}
+        - if:
+            - condition: template
+              value_template: >-
+                {{ states(status_entity) in paused and is_state(slot_entity, 'on') }}
+          then:
+            # An error (the charger's cloud timing out, say) leaves the
+            # attempts still to come
+            - continue_on_error: true
+              sequence: !input resume_charging
+        - wait_template: >-
+            {{ states(status_entity) == charging
+               or not is_state(slot_entity, 'on') }}
+          timeout:
+            minutes: 3
+          continue_on_timeout: true
+      until:
+        - condition: template
+          value_template: >-
+            {{ states(status_entity) == charging
+               or not is_state(slot_entity, 'on')
+               or repeat.index >= tries | int }}
