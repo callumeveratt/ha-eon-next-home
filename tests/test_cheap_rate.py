@@ -341,6 +341,7 @@ async def test_the_new_entities_need_an_off_peak_rate(
     assert (bs.EonNextOffPeakBinarySensor in kinds) is off_peak
     assert (bs.EonNextCheapRateBinarySensor in kinds) is cheap
     assert (sn.EonNextEffectiveRateSensor in kinds) is cheap
+    assert (sn.EonNextCheapUntilSensor in kinds) is cheap
     # Both follow the EV coordinator as well as the tariff
     for e in added:
         if isinstance(
@@ -441,3 +442,207 @@ def test_the_next_slot_boundary_is_in_the_future() -> None:
         cheap._schedule_slot()
     # The slot is over: nothing to schedule
     assert seen == []
+
+
+# ── Cheap Until ──────────────────────────────────────────────────────────────
+
+
+def _utc(day, hour, minute=0):
+    return datetime(2026, 12, day, hour, minute, tzinfo=UTC)
+
+
+def _two_nights():
+    """Off-peak 00:00-06:00 on the 5th and the 6th, peak in between."""
+    return _tariff(
+        [
+            RateWindow(_utc(5, 0), _utc(5, 6), OFF_PEAK),
+            RateWindow(_utc(5, 6), _utc(6, 0), PEAK),
+            RateWindow(_utc(6, 0), _utc(6, 6), OFF_PEAK),
+            RateWindow(_utc(6, 6), _utc(7, 0), PEAK),
+        ]
+    )
+
+
+def _cheap_until(when, slots=(), tariff=None, ev_ok=True):
+    tariffs, ev = _coordinators(tariff or _two_nights(), slots)
+    ev.last_update_success = ev_ok
+    sensor = sn.EonNextCheapUntilSensor(tariffs, ev)
+    with _at(when):
+        return sensor.native_value, sensor.extra_state_attributes
+
+
+def test_cheap_until_in_the_off_peak_window() -> None:
+    value, attrs = _cheap_until(_utc(5, 2))
+    assert value == _utc(5, 6)
+    assert attrs == {
+        "next_start": _utc(6, 0).isoformat(),
+        "next_end": _utc(6, 6).isoformat(),
+        "reason": "off_peak",
+    }
+
+
+def test_a_slot_running_on_from_the_window_makes_it_later() -> None:
+    # 06:00 to 07:30 follows straight on, then 07:30 to 08:00 meets that
+    slots = [
+        _slot("2026-12-05T05:00:00+00:00", "2026-12-05T07:30:00+00:00"),
+        _slot("2026-12-05T07:30:00+00:00", "2026-12-05T08:00:00+00:00"),
+        _slot("2026-12-05T09:00:00+00:00", "2026-12-05T10:00:00+00:00"),
+    ]
+    value, attrs = _cheap_until(_utc(5, 2), slots)
+    assert value == _utc(5, 8)
+    assert attrs["next_start"] == _utc(5, 9).isoformat()
+    assert attrs["next_end"] == _utc(5, 10).isoformat()
+    # Still in that stretch once the window is over, now from the slot
+    value, attrs = _cheap_until(_utc(5, 7), slots)
+    assert value == _utc(5, 8)
+    assert attrs["reason"] == "smart_charge_slot"
+
+
+def test_a_slot_inside_the_window_changes_nothing() -> None:
+    value, _ = _cheap_until(
+        _utc(5, 2), [_slot("2026-12-05T01:00:00+00:00", "2026-12-05T03:00:00+00:00")]
+    )
+    assert value == _utc(5, 6)
+
+
+def test_not_cheap_now_gives_the_next_stretch() -> None:
+    slots = [_slot("2026-12-05T15:00:00+00:00", "2026-12-05T16:00:00+00:00")]
+    value, attrs = _cheap_until(NOW, slots)
+    assert value is None
+    assert attrs == {
+        "next_start": _utc(5, 15).isoformat(),
+        "next_end": _utc(5, 16).isoformat(),
+        "reason": None,
+    }
+
+
+def test_a_daytime_slot_on_its_own() -> None:
+    value, attrs = _cheap_until(NOW, [DAYTIME_SLOT])
+    assert value == _utc(5, 14, 30)
+    assert attrs["next_start"] == _utc(6, 0).isoformat()
+
+
+def test_the_end_of_a_stretch_is_exclusive() -> None:
+    value, attrs = _cheap_until(_utc(5, 6))
+    assert value is None
+    assert attrs["next_start"] == _utc(6, 0).isoformat()
+
+
+def test_boost_slots_dont_count() -> None:
+    slots = [_slot("2026-12-05T13:30:00+00:00", "2026-12-05T14:30:00+00:00", "bump")]
+    value, attrs = _cheap_until(NOW, slots)
+    assert value is None
+    assert attrs["next_start"] == _utc(6, 0).isoformat()
+
+
+def test_slots_dont_count_while_the_plan_cant_be_read() -> None:
+    value, attrs = _cheap_until(NOW, [DAYTIME_SLOT], ev_ok=False)
+    assert value is None
+    assert attrs["next_start"] == _utc(6, 0).isoformat()
+    # The off-peak window still does
+    value, _ = _cheap_until(
+        _utc(5, 2),
+        [_slot("2026-12-05T05:00:00+00:00", "2026-12-05T08:00:00+00:00")],
+        ev_ok=False,
+    )
+    assert value == _utc(5, 6)
+
+
+def test_nothing_cheap_ahead() -> None:
+    value, attrs = _cheap_until(_utc(6, 7))
+    assert value is None
+    assert attrs == {"next_start": None, "next_end": None, "reason": None}
+
+
+def test_cheap_until_without_an_off_peak_rate_or_a_tariff() -> None:
+    flat = _tariff([RateWindow(_utc(5, 0), _utc(6, 0), PEAK)])
+    assert _cheap_until(NOW, [DAYTIME_SLOT], tariff=flat)[0] is None
+    tariffs, ev = _coordinators(None, [DAYTIME_SLOT])
+    sensor = sn.EonNextCheapUntilSensor(tariffs, ev)
+    with _at(NOW):
+        assert sensor.native_value is None
+        assert sensor.extra_state_attributes["next_start"] is None
+
+
+def test_cheap_until_identity() -> None:
+    tariffs, ev = _coordinators(_two_nights())
+    sensor = sn.EonNextCheapUntilSensor(tariffs, ev)
+    assert sensor.unique_id == "A-1_electricity_cheap_until"
+    assert sensor.name == "Cheap Until"
+    assert sensor.device_class == "timestamp"
+
+
+def test_cheap_stretches_stop_at_the_end_of_the_agreement() -> None:
+    tariff = _two_nights()
+    tariff.ends = _utc(5, 7)  # part-way through a slot running on from 06:00
+    slots = [_slot("2026-12-05T05:00:00+00:00", "2026-12-05T08:00:00+00:00")]
+    value, attrs = _cheap_until(_utc(5, 2), slots, tariff=tariff)
+    assert value == _utc(5, 7)
+    # Tomorrow's window is under an agreement not known yet
+    assert attrs["next_start"] is None
+    # A stretch starting exactly at the end is left out too
+    tariff.ends = _utc(6, 0)
+    value, attrs = _cheap_until(NOW, tariff=tariff)
+    assert value is None
+    assert attrs["next_start"] is None
+
+
+def test_nothing_is_cheap_once_the_agreement_has_ended() -> None:
+    # The tariff hasn't been refreshed yet since the agreement ended at 07:00
+    tariff = _two_nights()
+    tariff.ends = _utc(5, 7)
+    slots = [_slot("2026-12-05T05:00:00+00:00", "2026-12-05T08:00:00+00:00")]
+    value, attrs = _cheap_until(_utc(5, 7, 15), slots, tariff=tariff)
+    assert value is None
+    assert attrs == {"next_start": None, "next_end": None, "reason": None}
+
+
+def test_it_wakes_when_the_agreement_ends() -> None:
+    tariff = _two_nights()
+    tariff.ends = _utc(5, 15, 10)
+    tariffs, ev = _coordinators(tariff)
+    sensor = sn.EonNextCheapUntilSensor(tariffs, ev)
+    sensor.hass = object()
+    with (
+        _at(NOW),
+        patch.object(energy_entity, "async_track_point_in_utc_time") as track,
+    ):
+        sensor._schedule_slot()
+    assert track.call_args.args[2] == _utc(5, 15, 10)
+
+
+def test_a_tariff_refresh_wakes_it_for_the_agreements_end() -> None:
+    tariffs, ev = _coordinators(_two_nights())
+    sensor = sn.EonNextCheapUntilSensor(tariffs, ev)
+    with (
+        patch.object(sensor, "_schedule_slot") as schedule,
+        patch.object(sensor, "_schedule_boundary"),
+        patch.object(sensor, "async_write_ha_state"),
+    ):
+        sensor._handle_coordinator_update()
+    schedule.assert_called_once()
+
+
+def test_no_wake_up_is_set_once_removed() -> None:
+    tariff = _two_nights()
+    tariff.ends = _utc(5, 15, 10)
+    tariffs, ev = _coordinators(tariff)
+    sensor = sn.EonNextCheapUntilSensor(tariffs, ev)
+    sensor.hass = object()
+    sensor._removed = True
+    with (
+        _at(NOW),
+        patch.object(energy_entity, "async_track_point_in_utc_time") as track,
+    ):
+        sensor._schedule_slot()
+    track.assert_not_called()
+
+
+def test_a_slot_with_no_length_isnt_a_cheap_stretch() -> None:
+    slots = [
+        _slot("2026-12-05T15:00:00+00:00", "2026-12-05T15:00:00+00:00"),
+        _slot("2026-12-05T16:00:00+00:00", "2026-12-05T15:30:00+00:00"),
+    ]
+    value, attrs = _cheap_until(NOW, slots)
+    assert value is None
+    assert attrs["next_start"] == _utc(6, 0).isoformat()

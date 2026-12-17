@@ -243,6 +243,7 @@ async def async_setup_entry(
     if electricity and electricity.off_peak_rate is not None:
         # Only with a cheaper rate to fall back on, like Cheap Rate
         entities.append(EonNextEffectiveRateSensor(data.tariffs, data.ev))
+        entities.append(EonNextCheapUntilSensor(data.tariffs, data.ev))
     if electricity and data.ev.has_ev:
         entities.append(EonNextPlannedCostSensor(data.tariffs, data.ev))
     if data.meter_info is not None:
@@ -731,6 +732,53 @@ class EonNextEffectiveRateSensor(EonNextCheapRateEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         """Why the rate is what it is: "off_peak", "smart_charge_slot" or None."""
         return {"reason": self.cheap_reason()}
+
+
+class EonNextCheapUntilSensor(EonNextCheapRateEntity, SensorEntity):
+    """When the home's current unbroken stretch at the off-peak rate ends.
+
+    The off-peak window and any of E.ON's smart-charging slots that overlap
+    or meet it count as one stretch, so a slot running on from 06:00 makes it
+    later. Unknown while it isn't cheap. Attributes give the next stretch, so
+    an automation can tell whether there's time for, say, a 90-minute cycle.
+    """
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:timer-sand"
+
+    def __init__(
+        self, coordinator: EonNextTariffCoordinator, ev: EonNextEVCoordinator
+    ) -> None:
+        """Initialise the sensor."""
+        super().__init__(coordinator, ev, "cheap_until")
+        self._attr_name = "Cheap Until"
+
+    def _now_and_next(
+        self,
+    ) -> tuple[tuple[datetime, datetime] | None, tuple[datetime, datetime] | None]:
+        """The stretch running now (if cheap now) and the next one to start."""
+        now = dt_util.utcnow()
+        periods = self.cheap_periods()
+        current = next((p for p in periods if p[0] <= now), None)
+        upcoming = next((p for p in periods if p[0] > now), None)
+        return current, upcoming
+
+    @property
+    def native_value(self) -> datetime | None:
+        """Return when the cheap stretch running now ends."""
+        current, _ = self._now_and_next()
+        return current[1] if current else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The next cheap stretch's start and end, and why it's cheap now."""
+        current, upcoming = self._now_and_next()
+        return {
+            "next_start": upcoming[0].isoformat() if upcoming else None,
+            "next_end": upcoming[1].isoformat() if upcoming else None,
+            # None with no stretch now (past the agreement's end, say)
+            "reason": self.cheap_reason() if current else None,
+        }
 
 
 # ── Account ─────────────────────────────────────────────────────────────────

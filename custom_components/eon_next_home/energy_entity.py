@@ -134,6 +134,7 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
         self._unsub_slot: CALLBACK_TYPE | None = (
             None  # pragma: no mutate: None and "" are both falsy
         )
+        self._removed = False
 
     def cheap_reason(self) -> str | None:
         """Why electricity is cheap right now: "off_peak", "smart_charge_slot" or None.
@@ -156,6 +157,41 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
             return "smart_charge_slot"
         return None
 
+    def cheap_periods(self) -> list[tuple[datetime, datetime]]:
+        """The current and coming unbroken stretches at the off-peak rate.
+
+        The tariff's off-peak windows and E.ON's smart-charging slots, merged
+        where they overlap or meet, earliest first, by the same rules as
+        cheap_reason (slots only while E.ON's plan is being read). They only
+        go as far as the rates E.ON has published (today and tomorrow on a
+        half-hourly tariff) and the slots it has planned, and not past the end
+        of the tariff agreement.
+        """
+        tariff = self.tariff
+        off_peak = tariff.off_peak_rate if tariff else None
+        if tariff is None or off_peak is None:
+            return []
+        now = dt_util.utcnow()
+        spans = [(w.start, w.end) for w in tariff.windows if w.rate <= off_peak]
+        if self._ev.last_update_success:
+            spans += smart_slots(self._ev.data)
+        # Not past the end of the agreement: the rate after it isn't known
+        ends = tariff.ends
+        spans = [
+            (start, min(end, ends) if ends else end)
+            for start, end in spans
+            if not (ends and start >= ends)
+        ]
+        # A slot with no length (or one ending before it starts) never counts
+        spans = [(start, end) for start, end in spans if end > now and start < end]
+        merged: list[tuple[datetime, datetime]] = []
+        for start, end in sorted(spans):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        return merged
+
     async def async_added_to_hass(self) -> None:
         """Follow the EV coordinator's plan as well as the tariff."""
         await super().async_added_to_hass()
@@ -164,8 +200,17 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop tracking slot boundaries."""
+        # An EV update already on its way (one that reloads the entry, say)
+        # mustn't set a new wake-up once this has gone
+        self._removed = True
         self._cancel_slot()
         await super().async_will_remove_from_hass()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """A tariff refresh can bring the agreement's end: wake for it too."""
+        self._schedule_slot()
+        super()._handle_coordinator_update()
 
     @callback
     def _ev_updated(self) -> None:
@@ -180,11 +225,22 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
 
     @callback
     def _schedule_slot(self) -> None:
-        """Wake up at the next smart slot's start or end."""
+        """Wake up at the next smart slot's start or end, or the agreement's end."""
         self._cancel_slot()
+        if self._removed:
+            return
         now = dt_util.utcnow()
+        # The agreement's end too: Cheap Until stops there (see cheap_periods)
+        ends = self.tariff.ends if self.tariff else None
         next_change = min(
-            (t for pair in smart_slots(self._ev.data) for t in pair if t > now),
+            (
+                t
+                for t in (
+                    *(t for pair in smart_slots(self._ev.data) for t in pair),
+                    ends,
+                )
+                if t and t > now
+            ),
             default=None,
         )
         if next_change:
