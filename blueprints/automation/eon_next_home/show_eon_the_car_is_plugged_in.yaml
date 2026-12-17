@@ -1,0 +1,210 @@
+blueprint:
+  name: E.ON Next - show E.ON a newly plugged-in car
+  description: >-
+    E.ON only notices a car is plugged in once it sees it draw power. With a
+    charger that waits for a schedule or an approval before charging, a car
+    can sit plugged in with no plan.
+
+
+    When a car is plugged in, this waits a few minutes for E.ON to plan by
+    itself. If it hasn't, it starts charging so the car draws power, waits for
+    E.ON's plan, then pauses the charger again unless an E.ON slot is running,
+    so it isn't left charging at the full rate (up to 3 tries, then a
+    notification if it still isn't paused). It only starts charging when
+    E.ON's sensors say there's no plan, not while they're unavailable.
+
+
+    It does nothing while E.ON already has a plan or a slot is running, or if
+    the car is unplugged first. If Home Assistant restarts while the charger
+    is started, nothing pauses it again: check the charger then.
+  domain: automation
+  source_url: https://github.com/callumeveratt/ha-eon-next-home/blob/master/blueprints/automation/eon_next_home/show_eon_the_car_is_plugged_in.yaml
+  input:
+    charger_status:
+      name: Charger status
+      description: >-
+        The charger's status sensor (for example "Status" from the Easee
+        integration).
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+    unplugged_state:
+      name: Unplugged state
+      description: >-
+        The status the charger shows with no car plugged in. The automation
+        runs when the status changes from this one.
+      default: disconnected
+      selector:
+        text:
+    waiting_states:
+      name: Plugged in, not charging
+      description: >-
+        The statuses the charger shows with a car plugged in that isn't
+        charging (waiting for a schedule, an approval or a start).
+      default:
+        - awaiting_start
+        - ready_to_charge
+        - awaiting_authorization
+      selector:
+        select:
+          options: []
+          multiple: true
+          custom_value: true
+    charging_state:
+      name: Charging state
+      description: The status the charger shows while charging.
+      default: charging
+      selector:
+        text:
+    start_charging:
+      name: Start charging
+      description: >-
+        What starts charging now, overriding any schedule (for example
+        pressing the Easee "Override schedule" button).
+      selector:
+        action: {}
+    pause_charging:
+      name: Pause charging
+      description: What pauses the charger again.
+      selector:
+        action: {}
+    scheduled:
+      name: Smart Charging Scheduled
+      description: E.ON Next's Smart Charging Scheduled binary sensor.
+      selector:
+        entity:
+          filter:
+            - integration: eon_next_home
+              domain: binary_sensor
+    slot_active:
+      name: Smart Charge Slot Active
+      description: E.ON Next's Smart Charge Slot Active binary sensor.
+      selector:
+        entity:
+          filter:
+            - integration: eon_next_home
+              domain: binary_sensor
+    settle_minutes:
+      name: Wait for E.ON first
+      description: >-
+        Minutes to give E.ON to plan by itself before starting the charger.
+      default: 3
+      selector:
+        number:
+          min: 0
+          max: 30
+          unit_of_measurement: min
+    plan_minutes:
+      name: Wait for a plan
+      description: Minutes to keep charging while waiting for E.ON's plan.
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 15
+          unit_of_measurement: min
+
+mode: single
+max_exceeded: silent
+
+triggers:
+  # Leaving the unplugged state only: the charger pausing again afterwards
+  # (from charging to waiting) mustn't start this again
+  - trigger: state
+    entity_id: !input charger_status
+    from: !input unplugged_state
+
+variables:
+  status_entity: !input charger_status
+  unplugged: !input unplugged_state
+  waiting: !input waiting_states
+  charging: !input charging_state
+  scheduled_entity: !input scheduled
+  slot_entity: !input slot_active
+  settle: !input settle_minutes
+  plan_wait: !input plan_minutes
+
+# No condition on the status here: a charger may go through another state
+# (preparing, say) before waiting. It's waited for below.
+
+actions:
+  - alias: Give E.ON a few minutes to plan by itself
+    wait_template: >-
+      {{ is_state(scheduled_entity, 'on') or is_state(slot_entity, 'on')
+         or states(status_entity) == unplugged }}
+    timeout:
+      minutes: "{{ settle }}"
+    continue_on_timeout: true
+  - alias: Wait for the charger to show it's waiting (it may still be preparing)
+    wait_template: >-
+      {{ states(status_entity) in waiting
+         or states(status_entity) in [unplugged, charging]
+         or is_state(scheduled_entity, 'on') or is_state(slot_entity, 'on') }}
+    timeout:
+      minutes: 10
+    continue_on_timeout: true
+  # E.ON's sensors must say there's no plan: unavailable says nothing, and
+  # charging then could be at the full rate for nothing
+  - alias: Still plugged in and waiting, and E.ON has no plan
+    condition: template
+    value_template: >-
+      {{ states(status_entity) in waiting
+         and is_state(scheduled_entity, 'off')
+         and is_state(slot_entity, 'off') }}
+  # An error from the charger (a timeout, say) mustn't skip the pause below:
+  # the start may have gone through anyway
+  - alias: Start charging, so E.ON sees the car draw power
+    continue_on_error: true
+    sequence: !input start_charging
+  - alias: Wait for E.ON's plan (or the car unplugged)
+    wait_template: >-
+      {{ is_state(scheduled_entity, 'on') or states(status_entity) == unplugged }}
+    timeout:
+      minutes: "{{ plan_wait }}"
+    continue_on_timeout: true
+  # It was started, so it's paused unless a slot is running or the car has
+  # gone, whatever the charger's status says (it may not show charging yet,
+  # or be unavailable for a moment). Up to 3 tries, a minute apart: the
+  # status is only judged a minute after each pause, so one from before the
+  # start (still waiting) isn't taken as the pause having worked.
+  - alias: Don't leave it charging outside an E.ON slot
+    if:
+      - condition: template
+        value_template: >-
+          {{ not is_state(slot_entity, 'on')
+             and states(status_entity) != unplugged }}
+    then:
+      - repeat:
+          sequence:
+            - continue_on_error: true
+              sequence: !input pause_charging
+            - wait_template: >-
+                {{ states(status_entity) == unplugged
+                   or is_state(slot_entity, 'on') }}
+              timeout:
+                minutes: 1
+              continue_on_timeout: true
+          until:
+            - condition: template
+              value_template: >-
+                {{ states(status_entity) in waiting
+                   or states(status_entity) == unplugged
+                   or is_state(slot_entity, 'on')
+                   or repeat.index >= 3 }}
+      - alias: Say so if it still isn't paused
+        if:
+          - condition: template
+            value_template: >-
+              {{ states(status_entity) not in waiting
+                 and states(status_entity) != unplugged
+                 and not is_state(slot_entity, 'on') }}
+        then:
+          - action: persistent_notification.create
+            data:
+              title: Charger may still be charging
+              message: >-
+                The automation "{{ this.attributes.friendly_name }}" started
+                the charger so E.ON could see the car, but couldn't pause it
+                again (its status is {{ states(status_entity) }}). Check the
+                charger, or it may charge at the full rate.

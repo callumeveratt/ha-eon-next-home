@@ -186,6 +186,24 @@ actions:
       ready_by: "04:00"
 ```
 
+### 🧩 Blueprints
+
+Two automation blueprints for a charger that's in Home Assistant and that you keep paused (or on a schedule) so the car doesn't charge at the full rate, while E.ON controls the car itself. Each needs your charger's status sensor and the actions that start, pause or resume it. The defaults suit the Easee integration's statuses; change them to match your charger's.
+
+**Show E.ON a newly plugged-in car**
+
+[![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcallumeveratt%2Fha-eon-next-home%2Fblob%2Fmaster%2Fblueprints%2Fautomation%2Feon_next_home%2Fshow_eon_the_car_is_plugged_in.yaml)
+
+E.ON only notices a car is plugged in once it sees it draw power, so a car plugged in to a paused charger can sit with no plan. When a car is plugged in, this gives E.ON a few minutes (3 by default) to plan by itself. If it hasn't, it starts charging, waits up to 5 minutes for E.ON's plan, then pauses the charger again unless an E.ON slot is running. It tries the pause up to 3 times and raises a notification if the charger still isn't paused. If Home Assistant restarts while the charger is started, nothing pauses it again, so check the charger then.
+
+**Release the charger for E.ON's slots**
+
+[![Open your Home Assistant instance and show the blueprint import dialog with a specific blueprint pre-filled.](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fcallumeveratt%2Fha-eon-next-home%2Fblob%2Fmaster%2Fblueprints%2Fautomation%2Feon_next_home%2Frelease_charger_for_eon_slots.yaml)
+
+E.ON can start and stop the car, but not a paused charger, so its slots pass with nothing charging. When a slot starts, or a car is plugged in during one, and the charger is paused, this resumes it and E.ON takes it from there. It tries up to 3 times, 3 minutes apart, until the car is charging or the slot ends, waiting each time for the charger to show paused (it may be preparing first). It never pauses the charger, and a pause you make yourself later in the slot is left alone, unless E.ON's slot sensor goes unavailable and comes back during the slot (then it's treated as a slot starting, so one isn't missed while E.ON was unreachable).
+
+Both are tested in a test Home Assistant (`tests/test_blueprints.py`), and are based on automations that have run with an Easee charger, a Tesla Model 3 and a Skoda Enyaq. They haven't been tried with other chargers: if yours behaves differently, please open an issue. One known gap: if an E.ON slot starts in the seconds between the first blueprint sending a pause and the charger acting on it, the charger can stay paused for that slot, as neither blueprint sees a slot starting with the charger paused.
+
 ---
 
 ## Installation
