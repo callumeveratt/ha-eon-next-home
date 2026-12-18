@@ -126,6 +126,23 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 
 E.ON keeps the target charge and ready-by time together, so changing one sends the other back as E.ON holds it right now (read fresh, not from the last poll). Every change is then read back from E.ON: if E.ON doesn't keep it, you get an error saying what it shows instead.
 
+### 🚗 Two or more cars
+
+The E.ON Next app can hold more than one car on an account, and E.ON smart-charges whichever one is plugged in. The entities above follow one car: the first E.ON lists. Once the account has two or more cars, every car also gets its own device, **E.ON _make model_** (numbered, in order of E.ON device ID, if two cars share a make and model), with:
+
+| Entity | Description |
+|--------|-------------|
+| Smart Charge | That car's smart-charge state (e.g. `smart_control_in_progress`). Attributes: whether its smart charging is suspended, its charge limit and battery size, its planned slots and the energy planned |
+| Battery Level | That car's state of charge as E.ON last read it (`reading_at` says when) |
+| Smart Charge Window Start / End | Start of that car's next planned slot and end of its last one |
+| Last Charging Session | Energy added in that car's latest session that added any, with `recent_sessions` |
+| Target Charge, Ready By | That car's own preferences. A change takes the same path as the controls above (read fresh, read back, `preferences_changed` fired with that car's `device_id`), but goes to that car |
+| Smart Charging, Boost Charge | Suspend or resume smart charging, or start or cancel a boost, for that car only |
+
+The account also gets **Car Charging Now**: the car with an E.ON slot running now, or `none`. It changes as a slot starts or ends, not at the next poll. `managed_by_eon` names the car E.ON is smart-controlling, slot or not.
+
+A car added to the account later gets its device after the next poll, with no reload. Each other car's plan is one extra read per poll, skipped while E.ON reports that car as away or unplugged (`SMART_CONTROL_NOT_AVAILABLE`), when it has no plan. Every control sends that car's own device ID, so a change can never land on the other car, and nothing here switches or suspends a car you didn't change. With one car, none of this is added: the entities above already cover it.
+
 ### ▶️ Actions
 
 | Action | What it does |

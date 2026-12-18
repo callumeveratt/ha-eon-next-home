@@ -302,3 +302,32 @@ async def test_without_account_figures(hass, entry) -> None:
     _load(hass, entry, account=False)
     result = await async_get_config_entry_diagnostics(hass, entry)
     assert result["account"] is None
+
+
+async def test_each_cars_identifiers_are_removed(hass, entry) -> None:
+    """Per-car data (several cars on one account) is redacted like the rest."""
+    _load(hass, entry)
+    car = {
+        "id": "CAR-DEVICE-ID",
+        "name": "Mum's Raval",
+        "deviceType": "ELECTRIC_VEHICLES",
+        "make": "CUPRA",
+    }
+    slot = {"start": "2026-12-17T18:00:00+00:00", "type": "SMART"}
+    entry.runtime_data.ev.data = {
+        **EV_DATA,
+        "devices": [*EV_DATA.get("devices", []), car],
+        "ev_fleet": [{"id": "CAR-DEVICE-ID", "plan": [slot]}],
+    }
+    entry.runtime_data.history.data = {
+        "fleet_sessions": [{"id": "CAR-DEVICE-ID", "sessions": [{"energy_kwh": 0.38}]}]
+    }
+    result = await async_get_config_entry_diagnostics(hass, entry)
+
+    text = json.dumps(result, cls=JSONEncoder)
+    assert "CAR-DEVICE-ID" not in text
+    assert "Mum's Raval" not in text
+    # What helps diagnose a problem is kept
+    assert result["ev"]["data"]["ev_fleet"][0]["plan"] == [slot]
+    sessions = result["charging_history"]["data"]["fleet_sessions"][0]["sessions"]
+    assert sessions == [{"energy_kwh": 0.38}]
