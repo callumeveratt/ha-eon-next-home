@@ -20,9 +20,10 @@ import aiohttp
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.components.time import TimeEntity
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, EntityCategory
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -42,7 +43,7 @@ from .coordinator import (
 )
 from .energy import EonNextConfigEntry, offer
 
-# Per-car devices only appear once the account has this many cars: with one,
+# Per-car devices first appear once the account has this many cars: with one,
 # the original EV entities already cover it
 MIN_CARS = 2
 
@@ -67,6 +68,11 @@ def car_label(car: dict[str, Any], cars: CarList) -> str:
     return f"{base} {same.index(str(car.get('id'))) + 1}"
 
 
+def _fleet_identifier(account: str, car: dict[str, Any]) -> tuple[str, str]:
+    """Device registry identifier for a car's own device."""
+    return (DOMAIN, f"{account}_fleet_{car['id']}")
+
+
 def fleet_device_info(account: str, car: dict[str, Any], cars: CarList) -> DeviceInfo:
     """The full device of one car, the same from every entity on it.
 
@@ -74,7 +80,7 @@ def fleet_device_info(account: str, car: dict[str, Any], cars: CarList) -> Devic
     whichever platform loads first (entity IDs are made from its name).
     """
     return DeviceInfo(
-        identifiers={(DOMAIN, f"{account}_fleet_{car['id']}")},
+        identifiers={_fleet_identifier(account, car)},
         name=f"E.ON {car_label(car, cars)}",
         manufacturer=car.get("make") or "E.ON Next",
         model=car.get("model"),
@@ -92,18 +98,31 @@ def async_setup_fleet(
 
     Nothing is added until E.ON lists at least MIN_CARS cars. After every poll
     a car not yet seen gets its entities, so a second car added in the E.ON
-    Next app appears without reloading the integration.
+    Next app appears without reloading the integration. If the account then
+    drops to one car, that car keeps its entities (it already has a device), so
+    anything built on them carries on working after a restart.
     """
     data = entry.runtime_data
     coordinator = data.ev
     added: set[str] = set()
     account_added = False
 
+    def _has_device(car: dict[str, Any]) -> bool:
+        # Looked up through the entry's own devices, as in coordinator.py:
+        # async_get_device by identifier is deprecated
+        identifier = _fleet_identifier(coordinator.account_number, car)
+        return any(
+            identifier in device.identifiers
+            for device in dr.async_entries_for_config_entry(
+                dr.async_get(coordinator.hass), entry.entry_id
+            )
+        )
+
     @callback
     def _add_new() -> None:
         nonlocal account_added
         cars = fleet_cars(coordinator.data)
-        if len(cars) < MIN_CARS:
+        if len(cars) < MIN_CARS and not any(_has_device(car) for car in cars):
             return
         new: list[Entity] = []
         if account_wide is not None and not account_added:
@@ -155,6 +174,7 @@ class FleetTargetCharge(_FleetEntity, NumberEntity):
     """One car's target charge."""
 
     _attr_name = "Target Charge"
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_native_min_value = 10
     _attr_native_max_value = 100
     _attr_native_step = 5
@@ -175,12 +195,15 @@ class FleetTargetCharge(_FleetEntity, NumberEntity):
         await self.coordinator.async_set_device_preferences(
             self._car_id, target_soc=int(value)
         )
+        # E.ON re-plans after a change; pick the new slots up
+        await self.coordinator.async_request_refresh()
 
 
 class FleetReadyBy(_FleetEntity, TimeEntity):
     """One car's ready-by time."""
 
     _attr_name = "Ready By"
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_icon = "mdi:clock-check-outline"
 
     def __init__(
@@ -200,6 +223,8 @@ class FleetReadyBy(_FleetEntity, TimeEntity):
         await self.coordinator.async_set_device_preferences(
             self._car_id, ready_by=value.strftime("%H:%M")
         )
+        # E.ON re-plans after a change; pick the new slots up
+        await self.coordinator.async_request_refresh()
 
 
 class _FleetSwitch(_FleetEntity, SwitchEntity):

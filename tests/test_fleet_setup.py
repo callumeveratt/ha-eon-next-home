@@ -231,6 +231,72 @@ async def test_the_per_car_control_follows_a_change_made_by_the_original(
     assert float(hass.states.get("number.e_on_cupra_raval_target_charge").state) == 100
 
 
+async def test_a_per_car_change_picks_up_eons_new_plan(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    fake = _KrakenCars(_car("CAR1", "Skoda", "Enyaq"), _car("CAR2", "CUPRA", "Raval"))
+    await _start(hass, fake)
+    window = "sensor.e_on_cupra_raval_smart_charge_window_start"
+    assert hass.states.get(window).state == "unknown"
+    start = dt_util.utcnow().replace(microsecond=0) + timedelta(hours=1)
+
+    async def _replan(_self, mutation, variables):
+        """E.ON plans CAR2's charging once its preferences change."""
+        fake.plans["CAR2"] = [
+            {
+                "start": start.isoformat(),
+                "end": (start + timedelta(hours=1)).isoformat(),
+                "type": "SMART",
+                "energyAddedKwh": "-7.0",
+            }
+        ]
+        return await fake.mutate(mutation, variables)
+
+    with (
+        patch(QUERY, new=lambda self, q, v=None: fake.query(self, q, v)),
+        patch(MUTATE, new=_replan),
+    ):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": "number.e_on_cupra_raval_target_charge", "value": 80},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+    # Straight away, with no scheduled poll in between
+    state = hass.states.get(window).state
+    assert dt_util.parse_datetime(state) == start, state
+
+
+async def test_the_car_left_keeps_its_entities_after_a_reload(
+    recorder_mock, hass, enable_custom_integrations, caplog
+) -> None:
+    fake = _KrakenCars(_car("CAR1", "Skoda", "Enyaq"), _car("CAR2", "CUPRA", "Raval"))
+    entry = await _start(hass, fake)
+    before = _fleet_entities(hass, entry)
+
+    # CAR1 leaves the account, then the integration is loaded again
+    fake.cars.pop(0)
+    with (
+        patch(QUERY, new=lambda self, q, v=None: fake.query(self, q, v)),
+        patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep),
+    ):
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    # The entity IDs are the same, and CAR2's still work
+    assert _fleet_entities(hass, entry) == before
+    for key in ("target_charge", "ready_by", "smart_charging", "boost_charge"):
+        state = hass.states.get(before[f"{ACCOUNT}_fleet_CAR2_{key}"]).state
+        assert state != "unavailable", key
+    assert hass.states.get(before[f"{ACCOUNT}_fleet_charging_now"]).state == "none"
+    # CAR1's are no longer offered, so its device can be deleted
+    assert f"{ACCOUNT}_fleet_CAR2_target_charge" in entry.runtime_data.offered
+    assert f"{ACCOUNT}_fleet_CAR1_target_charge" not in entry.runtime_data.offered
+    # Nothing Home Assistant is about to stop supporting
+    assert "which is deprecated" not in caplog.text
+
+
 async def test_car_charging_now_changes_when_a_slot_starts_and_ends(
     recorder_mock, hass, enable_custom_integrations, freezer
 ) -> None:

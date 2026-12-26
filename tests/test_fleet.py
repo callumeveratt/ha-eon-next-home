@@ -9,7 +9,7 @@ device ID to E.ON.
 from __future__ import annotations
 
 from datetime import UTC, datetime, time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -33,11 +33,17 @@ from custom_components.eon_next_home.fleet import (
 from custom_components.eon_next_home.history import (
     EonNextChargingHistoryCoordinator,
 )
+from custom_components.eon_next_home.number import EonNextEVSocNumber
 from custom_components.eon_next_home.sensor import (
     EonNextChargingNowSensor,
     EonNextFleetSensor,
     EonNextFleetSessionSensor,
 )
+from custom_components.eon_next_home.switch import (
+    EonNextEVBoostChargeSwitch,
+    EonNextEVSmartControlSwitch,
+)
+from custom_components.eon_next_home.time import EonNextEVReadyByTime
 
 NOW = datetime(2026, 12, 16, 1, 0, tzinfo=UTC)
 UTCNOW = "custom_components.eon_next_home.sensor.dt_util.utcnow"
@@ -406,12 +412,51 @@ async def test_target_and_ready_by_read_and_write_their_own_car(make_coord) -> N
     ready = FleetReadyBy(coord, {"id": "CAR2"}, [])
     assert target.native_value == 90
     assert ready.native_value == time(4, 15)
-    with patch.object(coord, "async_set_device_preferences", AsyncMock()) as write:
+    calls = Mock(write=AsyncMock(), refresh=AsyncMock())
+    with (
+        patch.object(coord, "async_set_device_preferences", calls.write),
+        patch.object(coord, "async_request_refresh", calls.refresh),
+    ):
         await target.async_set_native_value(85)
         await ready.async_set_value(time(6, 30))
-    assert write.await_args_list[0].args == ("CAR2",)
-    assert write.await_args_list[0].kwargs == {"target_soc": 85}
-    assert write.await_args_list[1].kwargs == {"ready_by": "06:30"}
+    # E.ON re-plans after a change, so each write is followed by a refresh
+    assert calls.mock_calls == [
+        call.write("CAR2", target_soc=85),
+        call.refresh(),
+        call.write("CAR2", ready_by="06:30"),
+        call.refresh(),
+    ]
+
+
+# What a control tells Home Assistant about itself, apart from its name and icon
+DESCRIBED_BY = (
+    "entity_category",
+    "device_class",
+    "native_min_value",
+    "native_max_value",
+    "native_step",
+    "native_unit_of_measurement",
+    "mode",
+)
+
+
+@pytest.mark.parametrize(
+    ("per_car", "original"),
+    [
+        (FleetTargetCharge, EonNextEVSocNumber),
+        (FleetReadyBy, EonNextEVReadyByTime),
+        (FleetSmartCharging, EonNextEVSmartControlSwitch),
+        (FleetBoostCharge, EonNextEVBoostChargeSwitch),
+    ],
+)
+async def test_each_control_is_described_like_the_original(
+    make_coord, per_car, original
+) -> None:
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2"))
+    mine, theirs = per_car(coord, {"id": "CAR2"}, []), original(coord)
+    assert {k: getattr(mine, k, None) for k in DESCRIBED_BY} == {
+        k: getattr(theirs, k, None) for k in DESCRIBED_BY
+    }
 
 
 async def test_ready_by_is_unknown_without_preferences(make_coord) -> None:
@@ -419,6 +464,9 @@ async def test_ready_by_is_unknown_without_preferences(make_coord) -> None:
     assert FleetReadyBy(coord, {"id": "CAR2"}, []).native_value is None
     assert FleetTargetCharge(coord, {"id": "CAR2"}, []).native_value is None
     assert FleetTargetCharge(coord, {"id": "GONE"}, []).available is False
+    # A time E.ON sends in a form we can't read is unknown too, not an error
+    coord = _coord_with_fleet(make_coord, _car("CAR2", schedules=_week("late")))
+    assert FleetReadyBy(coord, {"id": "CAR2"}, []).native_value is None
 
 
 @pytest.mark.parametrize(
