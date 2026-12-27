@@ -12,7 +12,7 @@ CONF_TOKEN_EXPIRY = "token_expiry"  # Unix timestamp
 CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
 # The car chosen with the Vehicle Choice select, for accounts with more than one
-# car registered for smart charging. Absent: the first car E.ON lists, as before
+# car registered for smart charging. Absent: Automatic
 CONF_VEHICLE_ID = "vehicle_id"
 # Set on entries made before 1.6 (by the minor-version migration): the device
 # keeps taking its name from the car E.ON is linked to, as it always did, so
@@ -323,16 +323,6 @@ query GetDevicePreferences($accountNumber: String!) {
 }
 """
 
-# Input type: SmartControlInput { deviceId: ID!, action: SmartControlAction! }
-# SmartControlAction enum values: SUSPEND | UNSUSPEND
-MUTATION_SMART_CONTROL = """
-mutation UpdateSmartControl($deviceId: ID!, $action: SmartControlAction!) {
-  updateDeviceSmartControl(input: { deviceId: $deviceId, action: $action }) {
-    id
-  }
-}
-"""
-
 # Used when E.ON reports no preferences to fill a value the caller didn't give
 DEFAULT_TARGET_SOC = 80
 DEFAULT_READY_BY = "07:00"
@@ -380,6 +370,15 @@ VEHICLE_LINK_BROKEN_STATES = frozenset({"AUTHENTICATION_FAILED", "LOST_CONNECTIO
 ISSUE_VEHICLE_LINK = "vehicle_link_problem"
 ISSUE_TARIFF_ENDING = "tariff_ending"
 
+# Input type: SmartControlInput { deviceId: ID!, action: SmartControlAction! }
+# SmartControlAction enum values: SUSPEND | UNSUSPEND
+MUTATION_SMART_CONTROL = """
+mutation UpdateSmartControl($deviceId: ID!, $action: SmartControlAction!) {
+  updateDeviceSmartControl(input: { deviceId: $deviceId, action: $action }) {
+    id
+  }
+}
+"""
 
 # Input type: UpdateBoostChargeInput { deviceId: String!, action: UpdateBoostChargeAction! }
 # UpdateBoostChargeAction enum values: BOOST | CANCEL

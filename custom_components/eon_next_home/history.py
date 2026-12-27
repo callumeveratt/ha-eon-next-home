@@ -152,9 +152,12 @@ class EonNextChargingHistoryCoordinator(
         Registered as a listener on the EV coordinator. The sessions shown are
         one car's, so after a switch (in the app, by E.ON, or with the Vehicle
         Choice select) they'd otherwise be the old car's until the next fetch.
+        A poll with no car, which E.ON gives briefly while it switches, isn't
+        another car: the sessions stay until one is shown.
         """
-        if self._ev.ev_device_id != self._car:
-            self._car = self._ev.ev_device_id
+        car = self._ev.ev_device_id
+        if car and car != self._car:
+            self._car = car
             # The old car's sessions go at once, so a fetch that's rate
             # limited can't keep them. The completed slots are the account's,
             # not a car's (E.ON doesn't say which car), so they stay
@@ -164,12 +167,12 @@ class EonNextChargingHistoryCoordinator(
             self.hass.async_create_task(self.async_request_refresh())
 
     def _meant(self) -> str | None:
-        """The car whose sessions to show: the one shown, else one pinned.
+        """The car whose sessions to show: the one shown, else pinned or last shown.
 
-        With no car shown (E.ON briefly listed none) a pinned car is still the
-        one meant, so another car's sessions are never shown in its place.
+        With no car shown (E.ON briefly listed none) that car is still the one
+        meant, so another car's sessions are never shown in its place.
         """
-        return self._ev.ev_device_id or self._ev.chosen_vehicle_id
+        return self._ev.ev_device_id or self._ev.chosen_vehicle_id or self._car
 
     async def _async_update_data(self) -> dict[str, Any]:
         # The sessions shown are the car the EV entities show, whatever order

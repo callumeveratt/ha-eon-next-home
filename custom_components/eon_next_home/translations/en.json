@@ -92,7 +92,7 @@
       "fields": {
         "expected_vehicle_id": {
           "name": "Expected vehicle ID",
-          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor while E.ON Next is linked to that car."
+          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Each car's ID is in the vehicle_ids attribute of Vehicle Choice."
         },
         "config_entry_id": {
           "name": "E.ON Next account",
@@ -118,7 +118,7 @@
       "fields": {
         "expected_vehicle_id": {
           "name": "Expected vehicle ID",
-          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor while E.ON Next is linked to that car."
+          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Each car's ID is in the vehicle_ids attribute of Vehicle Choice."
         },
         "config_entry_id": {
           "name": "E.ON Next account",

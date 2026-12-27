@@ -2044,3 +2044,90 @@ async def test_a_choice_with_no_schedules_read_keeps_those_shown(make_coord) -> 
     await _choose(coord, "S-409a", TESLA, {**SKODA, "preferences": None})
     assert coord.data["devices"][0]["id"] == "S-409a"
     assert coord_mod._schedules_of(coord.data["devices"][0]) == _week()
+
+
+@pytest.mark.parametrize("name", CONTROLS)
+async def test_a_control_with_no_car_linked_refreshes(make_coord, name) -> None:
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    err, mutate, refresh = await _control(coord, name, {"devices": []})
+    assert isinstance(err, coord_mod.OtherVehicleError)
+    assert str(err).startswith("E.ON Next has no car linked, so nothing was changed.")
+    assert err.found is None
+    mutate.assert_not_awaited()
+    refresh.assert_awaited_once_with()
+
+
+async def test_a_replan_sends_nothing_if_e_on_moves_before_the_nudge(
+    make_coord,
+) -> None:
+    # On the Tesla when read for the replan, on the Skoda just before the nudge
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(side_effect=[SHOWN, MOVED])
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(ServiceValidationError, match="nothing was changed"),
+    ):
+        await coord.async_replan("T-3df0")
+    mutate.assert_not_awaited()
+
+
+def test_a_managed_car_without_an_id_isnt_followed() -> None:
+    nameless = {**_managed(SKODA, True), "id": None}
+    data = {"devices": [nameless, _managed(TESLA, False)]}
+    assert coord_mod._car_to_follow(data, None, "T-3df0") == "T-3df0"
+
+
+async def test_dropping_a_pinned_car_is_logged(make_coord, caplog) -> None:
+    coord = make_coord(
+        data={**BASE_DATA, "token_expiry": 2**40, CONF_VEHICLE_ID: "GONE"}
+    )
+    with patch.object(
+        coord,
+        "async_graphql_query",
+        AsyncMock(return_value={"devices": [SKODA], "flexPlannedDispatches": []}),
+    ):
+        await coord._async_update_data()
+    assert coord.chosen_vehicle_id is None
+    assert (
+        "E.ON Next no longer lists the car chosen in Vehicle Choice, so it's back "
+        "on Automatic"
+    ) in caplog.messages
+
+
+async def test_a_poll_with_no_car_keeps_the_sessions(hass, make_coord) -> None:
+    coord = make_coord()
+    coord.data = {"devices": [SKODA, TESLA]}
+    history = EonNextChargingHistoryCoordinator(hass, coord)
+    history.data = held = {"sessions": [{"start": "skoda"}], "completed": {}}
+    with patch.object(history, "async_request_refresh", AsyncMock()) as refresh:
+        coord.data = {"devices": []}
+        history.follow_car()
+        coord.data = {"devices": [SKODA, TESLA]}
+        history.follow_car()
+        await hass.async_block_till_done()
+        assert history.data is held
+        refresh.assert_not_awaited()
+        # Another car after the gap is still a change of car
+        coord.data = {"devices": []}
+        history.follow_car()
+        coord.data = {"devices": [TESLA, SKODA]}
+        history.follow_car()
+        await hass.async_block_till_done()
+        assert history.data["sessions"] == []
+        refresh.assert_awaited_once_with()
+
+
+async def test_history_fetched_with_no_car_shown_is_the_last_cars(
+    hass, make_coord
+) -> None:
+    coord = make_coord()
+    coord.data = {"devices": [SKODA, TESLA]}
+    history = EonNextChargingHistoryCoordinator(hass, coord)
+    coord.data = {"devices": []}
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=HISTORY)):
+        data = await history._async_update_data()
+    assert [s["start"] for s in data["sessions"]] == ["skoda"]

@@ -497,7 +497,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
         For accounts with several cars: the same as async_set_charge_preferences
         (read fresh first, read back and confirmed, preferences_changed fired),
-        but written to the given car rather than the one E.ON lists first.
+        but written to the given car rather than the one the EV entities
+        follow.
         """
         if target_soc is None and ready_by is None:
             raise HomeAssistantError("Give a target charge, a ready-by time or both")
@@ -555,11 +556,20 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             yield self.shown_vehicle_id
         except OtherVehicleError as err:
             await self.async_request_refresh()
+            now = (
+                f"is now on {err.found}, not {shown}"
+                if err.found
+                else "has no car linked"
+            )
             raise OtherVehicleError(
-                f"E.ON Next is now on {err.found}, not {shown}, so nothing was "
-                "changed. Check which car is shown, then try again",
+                f"E.ON Next {now}, so nothing was changed. Check which car is "
+                "shown, then try again",
                 err.found,
             ) from err
+        except ServiceValidationError:
+            # A pinned car E.ON has dropped, say: refused, and out of date too
+            await self.async_request_refresh()
+            raise
 
     async def _async_write_preferences(
         self,
@@ -652,8 +662,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             nudge = target - 5 if target - 5 >= 10 else target + 5
             # Only the target is given: each write keeps the ready-by time E.ON holds
             try:
+                # Not held to the car as the restore is: if E.ON has moved to
+                # another car since the read above, nothing is sent
                 await self._async_write_preferences(
-                    nudge, None, False, vehicle_id, target, car=vehicle_id
+                    nudge, None, False, vehicle_id, target
                 )  # pragma: no mutate: None and False are both falsy
             except ServiceValidationError:
                 # Refused before anything was written
@@ -715,16 +727,12 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """The car E.ON reports as linked right now (read fresh, not polled)."""
         return _ev_device(await self._async_read_preferences()).get("id")
 
-    async def async_shown_vehicle_id(self, shown: str | None) -> str | None:
+    async def async_shown_vehicle_id(self, shown: str | None) -> str:
         """The linked car, read fresh, if it's still the one a control shows.
 
-        Raises OtherVehicleError if E.ON is on another car now. None if E.ON
-        has no car.
+        Raises OtherVehicleError if E.ON is on another car now, or has none.
         """
-        now = await self._async_read_preferences()
-        if not _ev_device(now).get("id"):
-            return None
-        return _checked_vehicle(now, shown)["id"]
+        return _checked_vehicle(await self._async_read_preferences(), shown)["id"]
 
     async def async_planned_dispatches(
         self, device_id: str | None
@@ -1208,6 +1216,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             # E.ON lists cars but not the chosen one: back to Automatic for good,
             # so it isn't pinned again if it comes back. Not on an answer with
             # no car, which E.ON gives briefly while it switches car
+            _LOGGER.warning(
+                "E.ON Next no longer lists the car chosen in Vehicle Choice, so "
+                "it's back on Automatic"
+            )
             self._forget_choice()
         if ev_id and ev_id != self.device_id:
             self._remember_device_id(ev_id)
@@ -1601,12 +1613,12 @@ def _car_to_follow(
     car E.ON is smart charging: the one car whose charging it is managing now
     (SMART_CONTROL_MANAGED_STATES). With none or several, it stays on the car
     shown, so the entities don't jump when a car is unplugged. With neither,
-    it's E.ON's first car.
+    it's E.ON's first car. A car listed without an ID can't be followed.
     """
     cars = [
         d
         for d in data.get("devices") or []
-        if d.get("deviceType") == "ELECTRIC_VEHICLES"
+        if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
     ]
     if chosen and any(d.get("id") == chosen for d in cars):
         return chosen
@@ -1636,8 +1648,8 @@ def _chosen_first(data: dict[str, Any], vehicle_id: str | None) -> dict[str, Any
 class OtherVehicleError(ServiceValidationError):
     """E.ON is on another car (or none) than the one a change is for; nothing sent."""
 
-    def __init__(self, message: str, found: str) -> None:
-        """Keep the name of the car E.ON is on (or "no vehicle")."""
+    def __init__(self, message: str, found: str | None) -> None:
+        """Keep the name of the car E.ON is on (None with no car)."""
         super().__init__(message)
         self.found = found
 
@@ -1683,7 +1695,7 @@ def _checked_vehicle(
         )
     raise OtherVehicleError(
         f"E.ON Next is linked to {found}, not vehicle {expected}; nothing was changed",
-        found,
+        found if ev.get("id") else None,
     )
 
 

@@ -2384,7 +2384,7 @@ async def test_two_switch_actions_reach_eon_one_after_the_other(
 
     coordinator = "custom_components.eon_next_home.coordinator.EonNextEVCoordinator"
     with (
-        patch(f"{coordinator}.async_linked_vehicle_id", AsyncMock(return_value="d1")),
+        patch(f"{coordinator}.async_shown_vehicle_id", AsyncMock(return_value="d1")),
         patch(f"{coordinator}.async_graphql_mutation", slow_mutation),
         patch(f"{coordinator}.async_request_refresh", AsyncMock()),
     ):
@@ -2393,6 +2393,23 @@ async def test_two_switch_actions_reach_eon_one_after_the_other(
         )
 
     assert most == 1
+
+
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)
+async def test_the_charging_history_follows_the_car_once_set_up(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    with patch(
+        "custom_components.eon_next_home.history.EonNextChargingHistoryCoordinator.follow_car"
+    ) as follow:
+        entry = _integration_entry(hass)
+        assert await _set_up(hass, entry, _KrakenEV(ev_linked=True))
+        follow.reset_mock()
+        entry.runtime_data.ev.async_update_listeners()
+        follow.assert_called_once_with()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        entry_ev_listeners = follow.call_count
+    assert entry_ev_listeners == 1
 
 
 @patch("custom_components.eon_next_home.energy.asyncio.sleep", _no_sleep)

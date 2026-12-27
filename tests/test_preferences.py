@@ -1245,7 +1245,7 @@ def _entity_coordinator():
         data={},
         account_number="A-1",
         device_info={},
-        async_set_charge_preferences=AsyncMock(),
+        async_set_shown_preferences=AsyncMock(),
         async_request_refresh=AsyncMock(),
         async_add_listener=lambda *a, **k: lambda: None,
     )
@@ -1254,14 +1254,14 @@ def _entity_coordinator():
 async def test_target_charge_entity_sets_only_the_target() -> None:
     coordinator = _entity_coordinator()
     await EonNextEVSocNumber(coordinator).async_set_native_value(85.0)
-    coordinator.async_set_charge_preferences.assert_awaited_once_with(target_soc=85)
+    coordinator.async_set_shown_preferences.assert_awaited_once_with(target_soc=85)
     coordinator.async_request_refresh.assert_awaited_once()
 
 
 async def test_ready_by_entity_sets_only_the_time() -> None:
     coordinator = _entity_coordinator()
     await EonNextEVReadyByTime(coordinator).async_set_value(dt_time(6, 15, 59))
-    coordinator.async_set_charge_preferences.assert_awaited_once_with(ready_by="06:15")
+    coordinator.async_set_shown_preferences.assert_awaited_once_with(ready_by="06:15")
     coordinator.async_request_refresh.assert_awaited_once()
 
 

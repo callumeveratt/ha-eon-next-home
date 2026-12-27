@@ -247,14 +247,11 @@ async def _linked_device_id(
     smart charging".
     """
     try:
-        device_id = await coordinator.async_shown_vehicle_id(shown)
+        return await coordinator.async_shown_vehicle_id(shown)
     except ServiceValidationError:
-        # Another car, or the pinned car has gone: already says so
+        # Another car, none, or the pinned car has gone: already says so
         raise
     except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
         raise HomeAssistantError(
             f"Couldn't {what}: couldn't check which car E.ON Next is linked to: {err}"
         ) from err
-    if not device_id:
-        raise HomeAssistantError(f"Can't {what}: E.ON Next has no car linked")
-    return device_id

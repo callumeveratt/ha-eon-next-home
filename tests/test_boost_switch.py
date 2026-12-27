@@ -82,18 +82,6 @@ async def test_cancel_failure_names_the_cancel() -> None:
     assert switch.is_on is True
 
 
-async def test_refuses_with_no_car_linked() -> None:
-    switch, coord = _switch(linked=None)
-    with pytest.raises(
-        HomeAssistantError,
-        match="^Can't start the boost charge: E.ON Next has no car linked$",
-    ):
-        await switch.async_turn_on()
-    coord.async_graphql_mutation.assert_not_awaited()
-    assert switch.is_on is False
-    assert switch.assumed_state is False
-
-
 @pytest.mark.parametrize(
     "error",
     [UpdateFailed("nope"), aiohttp.ClientConnectionError("nope"), TimeoutError()],
