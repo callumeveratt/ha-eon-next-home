@@ -127,6 +127,23 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 
 E.ON keeps the target charge and ready-by time together, so changing one sends the other back as E.ON holds it right now (read fresh, not from the last poll). Every change is then read back from E.ON: if E.ON doesn't keep it, you get an error saying what it shows instead.
 
+### 🚗 Two or more cars
+
+The E.ON Next app can hold more than one car on an account, and E.ON smart-charges whichever one is plugged in. The entities above follow one car: the first E.ON lists. Once the account has two or more cars, every car also gets its own device, **E.ON _make model_** (numbered, in order of E.ON device ID, if two cars share a make and model), with:
+
+| Entity | Description |
+|--------|-------------|
+| Smart Charge | That car's smart-charge state (e.g. `smart_control_in_progress`). Attributes: whether its smart charging is suspended, its charge limit and battery size, its planned slots and the energy planned |
+| Battery Level | That car's state of charge as E.ON last read it (`reading_at` says when) |
+| Smart Charge Window Start / End | Start of that car's next planned slot and end of its last one |
+| Last Charging Session | Energy added in that car's latest session that added any, with `recent_sessions` |
+| Target Charge, Ready By | That car's own preferences. A change takes the same path as the controls above (read fresh, read back, `preferences_changed` fired with that car's `device_id`), but goes to that car |
+| Smart Charging, Boost Charge | Suspend or resume smart charging, or start or cancel a boost, for that car only |
+
+The account also gets **Car Charging Now**: the car with an E.ON slot running now, or `none`. It changes as a slot starts or ends, not at the next poll. `managed_by_eon` names the car E.ON is smart-controlling, slot or not.
+
+A car added to the account later gets its device after the next poll, with no reload. Each other car's plan is one extra read per poll, skipped while E.ON reports that car as away or unplugged (`SMART_CONTROL_NOT_AVAILABLE`), when it has no plan. Every control sends that car's own device ID, so a change can never land on the other car, and nothing here switches or suspends a car you didn't change. With one car, none of this is added: the entities above already cover it. If an account with several cars drops to one, that car keeps its own device and entities, so automations and dashboards using them carry on working.
+
 ### ▶️ Actions
 
 | Action | What it does |
@@ -165,14 +182,14 @@ Both also take `wait_for_plan`. With it on, the action waits for E.ON to re-plan
 
 ### 📣 Events
 
-`eon_next_home_plan_changed` fires whenever a poll finds E.ON's planned charging slots have changed: a slot added, removed or moved. A slot whose kWh alone changes doesn't count, as E.ON recalculates that as the car charges, and nor does a slot finishing, as E.ON drops each slot from the plan once it's over. A plan that is suddenly emptied is only announced once the next poll finds it empty too, as E.ON clears the old slots before adding new ones; so a cleared plan is announced a poll later than other changes. The event data has `start`, `end`, `energy_kwh` and `slots` (as `wait_for_plan` returns them), the same as `previous_start`, `previous_end`, `previous_energy_kwh` and `previous_slots`, and `vehicle`, `device_id` and `config_entry_id`. As with the event below, nothing fires on the first poll or when E.ON switches to another car.
+`eon_next_home_plan_changed` fires whenever a poll finds E.ON's planned charging slots have changed: a slot added, removed or moved. A slot whose kWh alone changes doesn't count, as E.ON recalculates that as the car charges, and nor does a slot finishing, as E.ON drops each slot from the plan once it's over. A plan that is suddenly emptied is only announced once the next poll finds it empty too, as E.ON clears the old slots before adding new ones; so a cleared plan is announced a poll later than other changes. The event data has `start`, `end`, `energy_kwh` and `slots` (as `wait_for_plan` returns them), the same as `previous_start`, `previous_end`, `previous_energy_kwh` and `previous_slots`, and `vehicle`, `device_id` and `config_entry_id`. Nothing fires on the first poll or when E.ON switches to another car.
 
 `eon_next_home_preferences_changed` fires whenever the target charge or ready-by time changes. `changed_by` says who changed it:
 
 - `home_assistant`: this integration, once E.ON has confirmed the change
 - `outside_home_assistant`: the E.ON Next app, or E.ON itself. E.ON sometimes resets a car to its own defaults (e.g. 80% by 08:00) after syncing with it, which this catches at the next poll, or straight away if it happens to a change Home Assistant has just made
 
-The event data also has `target_charge`, `ready_by`, `same_every_day`, `previous_target_charge`, `previous_ready_by`, `vehicle`, `device_id` and `config_entry_id`. Nothing fires on the first poll after start-up or when E.ON switches to another car. To put your settings back when E.ON changes them:
+The event data also has `target_charge`, `ready_by`, `same_every_day`, `previous_target_charge`, `previous_ready_by`, `vehicle`, `device_id` and `config_entry_id`. With several cars on the account it fires for each car, with that car's `device_id`, wherever E.ON lists it. Nothing fires on the first poll after start-up, or for a car new to the account. To put your settings back when E.ON changes them:
 
 ```yaml
 triggers:
@@ -183,9 +200,12 @@ triggers:
 actions:
   - action: eon_next_home.set_charge_preferences
     data:
+      expected_vehicle_id: "{{ trigger.event.data.device_id }}"
       target_charge: 100
       ready_by: "04:00"
 ```
+
+`expected_vehicle_id` keeps this to the car that changed. The action sets the car E.ON lists first, so with several cars a change to another one stops it before anything is sent; that car's own Target Charge and Ready By controls set it instead.
 
 ---
 
