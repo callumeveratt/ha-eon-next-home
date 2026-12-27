@@ -11,6 +11,9 @@ CONF_TOKEN = "token"
 CONF_TOKEN_EXPIRY = "token_expiry"  # Unix timestamp
 CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
+# The car chosen with the Vehicle Choice select, for accounts with more than one
+# car registered for smart charging. Absent: the first car E.ON lists, as before
+CONF_VEHICLE_ID = "vehicle_id"
 # Set on entries made before 1.6 (by the minor-version migration): the device
 # keeps taking its name from the car E.ON is linked to, as it always did, so
 # nothing is renamed. New entries name the device DEVICE_NAME instead, which
@@ -314,7 +317,18 @@ query GetDevicePreferences($accountNumber: String!) {
     id
     name
     deviceType
+    status { isSuspended currentState }
     preferences { schedules { dayOfWeek time max } }
+  }
+}
+"""
+
+# Input type: SmartControlInput { deviceId: ID!, action: SmartControlAction! }
+# SmartControlAction enum values: SUSPEND | UNSUSPEND
+MUTATION_SMART_CONTROL = """
+mutation UpdateSmartControl($deviceId: ID!, $action: SmartControlAction!) {
+  updateDeviceSmartControl(input: { deviceId: $deviceId, action: $action }) {
+    id
   }
 }
 """
@@ -350,6 +364,11 @@ SMART_CONTROL_READY_STATES = frozenset(
     {"SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"}
 )
 
+# SmartFlexDeviceState values in which E.ON is managing the car's charging now:
+# the car it is smart charging, which the Automatic vehicle choice follows.
+# SMART_CONTROL_CAPABLE isn't one: it says the car can be controlled, not that it is.
+SMART_CONTROL_MANAGED_STATES = frozenset({"SMART_CONTROL_IN_PROGRESS", "BOOSTING"})
+
 # Away or unplugged. E.ON has had no plan for a car in this state, so another
 # car's plan isn't read while it's in it: one request a poll saved per car
 SMART_CONTROL_NOT_AVAILABLE = "SMART_CONTROL_NOT_AVAILABLE"
@@ -361,15 +380,6 @@ VEHICLE_LINK_BROKEN_STATES = frozenset({"AUTHENTICATION_FAILED", "LOST_CONNECTIO
 ISSUE_VEHICLE_LINK = "vehicle_link_problem"
 ISSUE_TARIFF_ENDING = "tariff_ending"
 
-# Input type: SmartControlInput { deviceId: ID!, action: SmartControlAction! }
-# SmartControlAction enum values: SUSPEND | UNSUSPEND
-MUTATION_SMART_CONTROL = """
-mutation UpdateSmartControl($deviceId: ID!, $action: SmartControlAction!) {
-  updateDeviceSmartControl(input: { deviceId: $deviceId, action: $action }) {
-    id
-  }
-}
-"""
 
 # Input type: UpdateBoostChargeInput { deviceId: String!, action: UpdateBoostChargeAction! }
 # UpdateBoostChargeAction enum values: BOOST | CANCEL

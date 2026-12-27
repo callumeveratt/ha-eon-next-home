@@ -501,3 +501,35 @@ async def test_setup_creates_the_ev_sensors_with_the_ev_coordinator(
     assert bs.EonNextEVBinarySensor in kinds
     assert all(e.coordinator is ev for e in added)
     assert all(getattr(e, "entity_description", True) is not None for e in added)
+
+
+def _as_car(data, car_id):
+    """data with its car given another device ID."""
+    return {**data, "devices": [{**data["devices"][0], "id": car_id}]}
+
+
+def test_another_cars_wait_starts_afresh() -> None:
+    # The first car waited 20 minutes; the EV entities then move to another
+    # car (pinned with Vehicle Choice) that is also waiting: its wait starts now
+    sensor = _sensor(_data())
+    _update(sensor, _data(), NOW)
+    _update(sensor, _data(), NOW + timedelta(minutes=20))
+    with _at(NOW + timedelta(minutes=20)):
+        assert sensor.is_on is True
+    moved = NOW + timedelta(minutes=21)
+    _update(sensor, _as_car(_data(), "DEV2"), moved)
+    with _at(moved):
+        assert sensor.is_on is False
+        assert sensor.extra_state_attributes["waiting_since"] == moved.isoformat()
+    _update(sensor, _as_car(_data(), "DEV2"), moved + timedelta(minutes=15))
+    with _at(moved + timedelta(minutes=15)):
+        assert sensor.is_on is True
+
+
+def test_the_same_car_keeps_its_wait() -> None:
+    sensor = _sensor(_data())
+    _update(sensor, _data(), NOW)
+    _update(sensor, _data(), NOW + timedelta(minutes=15))
+    with _at(NOW + timedelta(minutes=15)):
+        assert sensor.is_on is True
+        assert sensor.extra_state_attributes["waiting_since"] == NOW.isoformat()

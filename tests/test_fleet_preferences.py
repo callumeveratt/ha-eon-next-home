@@ -373,3 +373,35 @@ async def test_a_change_to_another_car_is_shown_before_a_write(
     await _poll(coord, _two_cars(first=_week("04:00:00", 90.0), second=changed))
     await hass.async_block_till_done()
     assert len(seen) == 2
+
+
+async def test_a_pinned_car_e_on_dropped_doesnt_stop_another_cars_write(
+    make_coord,
+) -> None:
+    # Vehicle Choice pins a car E.ON no longer lists; a per-car control names
+    # its own car, so its write and read-back go ahead
+    coord = _coord(make_coord)
+    coord.chosen_vehicle_id = "GONE"
+    mutate = await _set(
+        coord,
+        [
+            _two_cars(second=_week("07:30:00", 100.0)),
+            _two_cars(second=_week("07:30:00", 85.0)),
+        ],
+        target_soc=85,
+    )
+    assert _writes(mutate) == [("CAR2", "07:30", 85)]
+
+
+async def test_a_pinned_car_e_on_dropped_still_stops_the_followed_cars_write(
+    make_coord,
+) -> None:
+    coord = _coord(make_coord)
+    coord.chosen_vehicle_id = "GONE"
+    with (
+        patch.object(coord, "async_graphql_query", AsyncMock(return_value=_two_cars())),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        pytest.raises(HomeAssistantError, match="no longer lists the chosen"),
+    ):
+        await coord.async_set_charge_preferences(target_soc=85)
+    mutate.assert_not_awaited()
