@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -33,7 +34,9 @@ def _switch(data, ev_device_id="EV1", device_id="DEV1", linked="EV1"):
         device_info={},
         ev_device_id=ev_device_id,
         device_id=device_id,
-        async_linked_vehicle_id=AsyncMock(return_value=linked),
+        # The real check on the car shown is tested in test_vehicle_choice.py
+        only_shown_car=lambda: nullcontext(ev_device_id),
+        async_shown_vehicle_id=AsyncMock(return_value=linked),
         async_graphql_mutation=AsyncMock(),
         async_request_refresh=AsyncMock(),
         async_add_listener=lambda *a, **k: lambda: None,
@@ -84,15 +87,6 @@ async def test_turn_on_resumes() -> None:
     assert switch.is_on is True
 
 
-async def test_goes_to_the_car_linked_now_not_the_polled_one() -> None:
-    # The last poll saw EV1; E.ON has since been switched to EV2
-    switch, coord = _switch(_data(False), linked="EV2")
-    await switch.async_turn_off()
-    coord.async_graphql_mutation.assert_awaited_once_with(
-        MUTATION_SMART_CONTROL, {"deviceId": "EV2", "action": "SUSPEND"}
-    )
-
-
 async def test_refuses_with_no_car_linked() -> None:
     switch, coord = _switch(_data(False), linked=None)
     with pytest.raises(
@@ -111,7 +105,7 @@ async def test_refuses_with_no_car_linked() -> None:
 )
 async def test_refuses_when_the_linked_car_cant_be_read(error) -> None:
     switch, coord = _switch(_data(True))
-    coord.async_linked_vehicle_id.side_effect = error
+    coord.async_shown_vehicle_id.side_effect = error
     with pytest.raises(
         HomeAssistantError,
         match="^Couldn't resume smart charging: couldn't check which car",
@@ -168,8 +162,14 @@ async def test_holds_the_command_lock_from_finding_the_car_to_sending() -> None:
         assert coord.command_lock.locked()
         return "EV1"
 
-    coord.async_linked_vehicle_id = AsyncMock(side_effect=locked)
+    coord.async_shown_vehicle_id = AsyncMock(side_effect=locked)
     coord.async_graphql_mutation = AsyncMock(side_effect=locked)
     await switch.async_turn_off()
     coord.async_graphql_mutation.assert_awaited_once()
     assert not coord.command_lock.locked()
+
+
+async def test_asks_for_the_car_shown() -> None:
+    switch, coord = _switch(_data(False))
+    await switch.async_turn_on()
+    coord.async_shown_vehicle_id.assert_awaited_once_with("EV1")

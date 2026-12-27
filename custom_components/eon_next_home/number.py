@@ -75,10 +75,11 @@ class EonNextEVSocNumber(CoordinatorEntity[EonNextEVCoordinator], NumberEntity):
     async def async_set_native_value(self, value: float) -> None:
         """Write the new target SoC to E.ON Next and confirm it was kept.
 
-        The ready-by time E.ON holds is read fresh and sent back unchanged.
+        The ready-by time E.ON holds is read fresh and sent back unchanged. If
+        E.ON has moved to another car than the one shown, nothing is sent.
         """
         target_soc = int(value)
         _LOGGER.debug("Setting target SoC to %s%%", target_soc)
-        await self.coordinator.async_set_charge_preferences(target_soc=target_soc)
+        await self.coordinator.async_set_shown_preferences(target_soc=target_soc)
         # E.ON re-plans after a change; pick the new slots up
         await self.coordinator.async_request_refresh()

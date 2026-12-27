@@ -9,11 +9,13 @@ write follows.
 from __future__ import annotations
 
 import asyncio
+from datetime import time as dt_time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from test_auth_and_coordinator import (  # noqa: F401
     ACCOUNT,
@@ -28,16 +30,25 @@ from custom_components.eon_next_home import coordinator as coord_mod
 from custom_components.eon_next_home import select as select_mod
 from custom_components.eon_next_home.const import (
     CONF_DEVICE_ID,
+    CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_VEHICLE_ID,
+    DOMAIN,
+    EVENT_PREFERENCES_CHANGED,
     QUERY_DEVICE_PREFERENCES,
     QUERY_DISPATCHES,
 )
 from custom_components.eon_next_home.history import EonNextChargingHistoryCoordinator
+from custom_components.eon_next_home.number import EonNextEVSocNumber
 from custom_components.eon_next_home.select import (
     AUTOMATIC,
     EonNextEVVehicleSelect,
     vehicle_options,
 )
+from custom_components.eon_next_home.switch import (
+    EonNextEVBoostChargeSwitch,
+    EonNextEVSmartControlSwitch,
+)
+from custom_components.eon_next_home.time import EonNextEVReadyByTime
 
 CHARGER = {"id": "CP1", "name": "Charger", "deviceType": "CHARGE_POINTS"}
 
@@ -862,8 +873,8 @@ async def test_pinning_the_car_shown_keeps_what_is_held(make_coord) -> None:
 async def test_pinning_the_car_shown_takes_each_cars_state_read_just_now(
     make_coord,
 ) -> None:
-    # The Skoda was paused in the app since the last poll: its switch shows
-    # that at once, and its preferences are still the ones last polled
+    # The Skoda was paused, and its target changed, in the app since the last
+    # poll: its switch and its settings show that at once
     coord = make_coord()
     skoda = {**_status(SKODA, False), "preferences": {"schedules": _week()}}
     coord.data = {"devices": [skoda, _status(TESLA, False), CHARGER]}
@@ -871,7 +882,7 @@ async def test_pinning_the_car_shown_takes_each_cars_state_read_just_now(
     await _choose(coord, "S-409a", skoda_now, _status(TESLA, False))
     by_id = {d["id"]: d for d in coord.data["devices"]}
     assert by_id["S-409a"]["status"]["isSuspended"] is True
-    assert by_id["S-409a"]["preferences"] == skoda["preferences"]
+    assert by_id["S-409a"]["preferences"] == skoda_now["preferences"]
     assert by_id["T-3df0"]["status"]["isSuspended"] is False
     assert coord.data["devices"][0]["id"] == "S-409a"
     assert coord.data["registeredKrakenflexDevice"] is not None
@@ -1736,3 +1747,300 @@ async def test_a_pinned_car_must_be_listed_as_a_car(make_coord) -> None:
         pytest.raises(ServiceValidationError, match="no longer lists the chosen"),
     ):
         await coord._async_read_preferences()
+
+
+# ── Controls only change the car shown ──────────────────────────────────────
+
+
+def _managed(car, managing, soc=100):
+    state = "SMART_CONTROL_IN_PROGRESS" if managing else "SMART_CONTROL_NOT_AVAILABLE"
+    return {
+        **car,
+        "status": {"currentState": state, "isSuspended": False},
+        "preferences": _held(_week(soc=soc), car["id"])["devices"][0]["preferences"],
+    }
+
+
+# The Tesla is on screen; E.ON has moved to the Skoda since the last poll
+SHOWN = {"devices": [_managed(TESLA, True), _managed(SKODA, False)]}
+MOVED = {"devices": [_managed(TESLA, False), _managed(SKODA, True)]}
+
+CONTROLS = {
+    "target charge": lambda c: EonNextEVSocNumber(c).async_set_native_value(85.0),
+    "ready by": lambda c: EonNextEVReadyByTime(c).async_set_value(dt_time(6, 15)),
+    "boost on": lambda c: _quiet(EonNextEVBoostChargeSwitch(c)).async_turn_on(),
+    "boost off": lambda c: _quiet(EonNextEVBoostChargeSwitch(c)).async_turn_off(),
+    "smart on": lambda c: _quiet(EonNextEVSmartControlSwitch(c)).async_turn_on(),
+    "smart off": lambda c: _quiet(EonNextEVSmartControlSwitch(c)).async_turn_off(),
+}
+
+
+def _quiet(switch):
+    switch.async_write_ha_state = lambda: None
+    return switch
+
+
+async def _control(coord, name, answer):
+    """Use a control while E.ON answers `answer`; the mutation and refresh mocks."""
+    query = answer if isinstance(answer, AsyncMock) else AsyncMock(return_value=answer)
+    with (
+        patch.object(coord, "async_graphql_query", query),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        patch.object(coord, "async_request_refresh", AsyncMock()) as refresh,
+    ):
+        try:
+            await CONTROLS[name](coord)
+        except HomeAssistantError as err:
+            return err, mutate, refresh
+    return None, mutate, refresh
+
+
+@pytest.mark.parametrize("name", CONTROLS)
+async def test_a_control_doesnt_change_a_car_that_isnt_shown(make_coord, name) -> None:
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    err, mutate, refresh = await _control(coord, name, MOVED)
+    assert isinstance(err, coord_mod.OtherVehicleError)
+    assert str(err) == (
+        "E.ON Next is now on Skoda Enyaq, not Tesla Model 3, so nothing was "
+        "changed. Check which car is shown, then try again"
+    )
+    assert err.found == "Skoda Enyaq"
+    mutate.assert_not_awaited()
+    refresh.assert_awaited_once_with()
+    assert not coord.command_lock.locked()
+
+
+@pytest.mark.parametrize("name", ["boost on", "boost off", "smart on", "smart off"])
+async def test_a_switch_acts_on_the_car_shown(make_coord, name) -> None:
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    err, mutate, refresh = await _control(coord, name, SHOWN)
+    assert err is None
+    assert mutate.await_args.args[1]["deviceId"] == "T-3df0"
+    refresh.assert_awaited_once_with()
+
+
+async def test_a_refused_boost_shows_e_ons_state_again(make_coord) -> None:
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    switch = _quiet(EonNextEVBoostChargeSwitch(coord))
+    with (
+        patch.object(coord, "async_graphql_query", AsyncMock(return_value=MOVED)),
+        patch.object(coord, "async_request_refresh", AsyncMock()),
+        pytest.raises(coord_mod.OtherVehicleError),
+    ):
+        await switch.async_turn_on()
+    assert switch.is_on is False
+    assert switch.assumed_state is False
+
+
+@pytest.mark.parametrize("name", CONTROLS)
+async def test_a_car_appearing_after_a_poll_with_none_isnt_changed(
+    make_coord, name
+) -> None:
+    # The last poll found no car, so the last car followed is what counts
+    coord = make_coord(data={**BASE_DATA, CONF_DEVICE_ID: "T-3df0"})
+    coord.data = {"devices": []}
+    coord.device_id = None
+    err, mutate, refresh = await _control(coord, name, {"devices": [SKODA]})
+    assert isinstance(err, coord_mod.OtherVehicleError)
+    assert "Skoda Enyaq, not the car shown, so" in str(err)
+    mutate.assert_not_awaited()
+    refresh.assert_awaited_once_with()
+
+
+async def test_a_choice_made_while_a_control_waits_stops_it(make_coord) -> None:
+    # The target was set with the Tesla on screen; the Skoda is then pinned
+    # before the write's turn comes
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    with (
+        patch.object(coord, "async_graphql_query", AsyncMock(return_value=SHOWN)),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+        patch.object(coord, "async_request_refresh", AsyncMock()),
+    ):
+        async with coord.command_lock:
+            write = asyncio.create_task(coord.async_set_shown_preferences(85))
+            await asyncio.sleep(0)
+            coord.chosen_vehicle_id = "S-409a"
+        with pytest.raises(coord_mod.OtherVehicleError):
+            await write
+    mutate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", CONTROLS)
+async def test_a_dropped_pin_is_a_validation_error_on_every_control(
+    make_coord, name
+) -> None:
+    coord = make_coord(data={**BASE_DATA, CONF_VEHICLE_ID: "T-3df0"})
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    err, mutate, _ = await _control(coord, name, {"devices": [SKODA]})
+    assert type(err) is ServiceValidationError
+    assert str(err).startswith("E.ON Next no longer lists the chosen car T-3df0")
+    mutate.assert_not_awaited()
+
+
+async def test_an_action_still_goes_to_the_car_e_on_moved_to(make_coord) -> None:
+    # An action has no screen: it writes to the car E.ON is on and says which
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    after = {"devices": [_managed(TESLA, False), _managed(SKODA, True, soc=85)]}
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(side_effect=[MOVED, after])
+        ),
+        patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
+    ):
+        result = await coord.async_set_charge_preferences(target_soc=85)
+    assert mutate.await_args.args[1]["input"]["deviceId"] == "S-409a"
+    assert result["vehicle_id"] == "S-409a"
+
+
+# ── Waiting for a plan after E.ON moved to another car ──────────────────────
+
+
+async def _wait_on(coord, car, polled):
+    """Wait for car's plan while polls set device_id to each of polled in turn."""
+    polls = iter(polled)
+
+    async def look(_device_id):
+        coord.device_id = next(polls)
+        return []
+
+    with (
+        patch.object(coord, "async_planned_dispatches", AsyncMock(side_effect=look)),
+        patch.object(coord_mod.asyncio, "sleep", AsyncMock()),
+    ):
+        return await coord.async_wait_for_new_plan(None, car)
+
+
+@pytest.mark.parametrize(
+    "polled",
+    [
+        ["A", "A"],  # no poll has got through yet (rate limited, say)
+        ["A", "B"],  # a poll finds the car written to
+        ["B", "B"],
+    ],
+)
+async def test_a_car_moved_to_before_the_wait_isnt_a_switch(make_coord, polled) -> None:
+    # The last poll saw A; E.ON was on B by the time of the write
+    coord = make_coord(data={**BASE_DATA, CONF_DEVICE_ID: "A"})
+    assert (await _wait_on(coord, "B", polled))["settled"] is True
+
+
+@pytest.mark.parametrize("polled", [["C"], [None], ["B", "A"], ["B", "C"]])
+async def test_a_switch_during_the_wait_is_still_reported(make_coord, polled) -> None:
+    coord = make_coord(data={**BASE_DATA, CONF_DEVICE_ID: "A"})
+    with pytest.raises(HomeAssistantError, match="switched to another car"):
+        await _wait_on(coord, "B", polled)
+
+
+# ── Older installs: the device keeps its name ───────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "registered, cars, expected",
+    [
+        ("Tesla Model 3", [SKODA, TESLA], "Tesla Model 3"),  # Automatic moved on
+        ("Tesla Model 3", [SKODA], "Skoda Enyaq"),  # that car has gone
+        (None, [SKODA, TESLA], "Skoda Enyaq"),  # not set up before
+        (None, [_car("S-409a", None)], "E.ON Next EV"),
+        (None, [_car("S-409a", "")], "E.ON Next EV"),
+    ],
+)
+async def test_a_device_named_after_a_car_keeps_its_name(
+    hass, make_coord, registered, cars, expected
+) -> None:
+    coord = make_coord(data={**BASE_DATA, CONF_NAME_DEVICE_AFTER_VEHICLE: True})
+    if hass.config_entries.async_get_entry(coord._entry.entry_id) is None:
+        coord._entry.add_to_hass(hass)
+    registry = dr.async_get(hass)
+    # Another of the entry's devices, with a name that must not be picked up
+    registry.async_get_or_create(
+        config_entry_id=coord._entry.entry_id,
+        identifiers={(DOMAIN, "other")},
+        name="Skoda Enyaq",
+    )
+    if registered:
+        registry.async_get_or_create(
+            config_entry_id=coord._entry.entry_id,
+            identifiers={(DOMAIN, ACCOUNT)},
+            name=registered,
+        )
+    coord.data = {"devices": cars}
+    assert coord.device_info["name"] == expected
+
+
+# ── A change made in the app just before choosing a car ─────────────────────
+
+
+@pytest.mark.parametrize("chosen", ["T-3df0", "S-409a"])
+async def test_an_app_change_found_by_a_choice_is_reported_once(
+    hass, make_coord, chosen
+) -> None:
+    coord = make_coord(data={**BASE_DATA, "token_expiry": 2**40})
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    seen = []
+    hass.bus.async_listen(EVENT_PREFERENCES_CHANGED, seen.append)
+    now = {"devices": [_managed(TESLA, True, 90), _managed(SKODA, False, 80)]}
+    await _choose(coord, chosen, *now["devices"])
+    await hass.async_block_till_done()
+    assert [(e.data["device_id"], e.data["target_charge"]) for e in seen] == [
+        ("T-3df0", 90),
+        ("S-409a", 80),
+    ]
+    assert {e.data["changed_by"] for e in seen} == {"outside_home_assistant"}
+    with patch.object(
+        coord,
+        "async_graphql_query",
+        AsyncMock(return_value={**now, "flexPlannedDispatches": []}),
+    ):
+        coord.data = await coord._async_update_data()
+    await hass.async_block_till_done()
+    assert len(seen) == 2
+
+
+async def test_a_poll_during_a_choices_read_doesnt_report_the_change_too(
+    hass, make_coord
+) -> None:
+    coord = make_coord(data={**BASE_DATA, "token_expiry": 2**40})
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    seen = []
+    hass.bus.async_listen(EVENT_PREFERENCES_CHANGED, seen.append)
+    now = {"devices": [_managed(TESLA, True, 90), _managed(SKODA, False)]}
+
+    async def answer(query, _variables=None):
+        if query == QUERY_DEVICE_PREFERENCES:
+            # A whole poll comes and goes while the choice reads the cars
+            coord.data = await coord._async_update_data()
+        return {**now, "flexPlannedDispatches": []}
+
+    with (
+        patch.object(coord, "async_graphql_query", AsyncMock(side_effect=answer)),
+        patch.object(coord, "async_refresh", AsyncMock()),
+    ):
+        await coord.async_choose_vehicle("S-409a")
+    await hass.async_block_till_done()
+    assert [e.data["device_id"] for e in seen] == ["T-3df0"]
+    assert coord._prefs_writing == 0
+
+
+async def test_a_failed_choice_lets_polls_show_preferences_again(make_coord) -> None:
+    coord = make_coord()
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(side_effect=UpdateFailed("down"))
+        ),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord.async_choose_vehicle("S-409a")
+    assert coord._prefs_writing == 0
+
+
+async def test_a_choice_with_no_schedules_read_keeps_those_shown(make_coord) -> None:
+    coord = make_coord()
+    coord.data = coord_mod._with_legacy_keys(SHOWN)
+    await _choose(coord, "S-409a", TESLA, {**SKODA, "preferences": None})
+    assert coord.data["devices"][0]["id"] == "S-409a"
+    assert coord_mod._schedules_of(coord.data["devices"][0]) == _week()

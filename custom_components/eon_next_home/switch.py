@@ -7,7 +7,7 @@ import logging
 import aiohttp
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -127,10 +127,13 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
         verb = "start" if action == "BOOST" else "cancel"
         # Held from finding the car to sending: another car can't be chosen
         # in between
-        async with self.coordinator.command_lock:
+        async with (
+            self.coordinator.only_shown_car() as shown,
+            self.coordinator.command_lock,
+        ):
             try:
                 device_id = await _linked_device_id(
-                    self.coordinator, f"{verb} the boost charge"
+                    self.coordinator, f"{verb} the boost charge", shown
                 )
             except HomeAssistantError:
                 self._rollback()
@@ -209,9 +212,12 @@ class EonNextEVSmartControlSwitch(
         verb = "resume" if on else "suspend"
         # Held from finding the car to sending: another car can't be chosen
         # in between
-        async with self.coordinator.command_lock:
+        async with (
+            self.coordinator.only_shown_car() as shown,
+            self.coordinator.command_lock,
+        ):
             device_id = await _linked_device_id(
-                self.coordinator, f"{verb} smart charging"
+                self.coordinator, f"{verb} smart charging", shown
             )
             self._optimistic_on = on
             self.async_write_ha_state()
@@ -229,15 +235,22 @@ class EonNextEVSmartControlSwitch(
         await self.coordinator.async_request_refresh()
 
 
-async def _linked_device_id(coordinator: EonNextEVCoordinator, what: str) -> str:
+async def _linked_device_id(
+    coordinator: EonNextEVCoordinator, what: str, shown: str | None
+) -> str:
     """The car E.ON reports as linked right now, read fresh rather than polled.
 
     With two cars on one account, the car seen at the last poll may not be the
-    one linked now, and a command sent to it would act on the other car. what
-    completes the error messages, e.g. "suspend smart charging".
+    one linked now, and a command sent to it would act on the other car. If it's
+    not the car shown, OtherVehicleError is raised rather than acting on a car
+    the user isn't looking at. what completes the error messages, e.g. "suspend
+    smart charging".
     """
     try:
-        device_id = await coordinator.async_linked_vehicle_id()
+        device_id = await coordinator.async_shown_vehicle_id(shown)
+    except ServiceValidationError:
+        # Another car, or the pinned car has gone: already says so
+        raise
     except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
         raise HomeAssistantError(
             f"Couldn't {what}: couldn't check which car E.ON Next is linked to: {err}"

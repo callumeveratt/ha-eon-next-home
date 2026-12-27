@@ -110,8 +110,8 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 
 | Entity | Description |
 |--------|-------------|
-| Boost Charge | Start or cancel an immediate full-rate charge. Goes to the car E.ON reports as linked at that moment (read just before, not taken from the last poll); with no car linked it does nothing |
-| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume. Like Boost Charge, it acts on the car E.ON reports as linked at that moment |
+| Boost Charge | Start or cancel an immediate full-rate charge. Only ever acts on the car the entities show: E.ON is checked just before, and if it has moved to another car (or has none) nothing is sent, you get an error and the entities are refreshed |
+| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume. Like Boost Charge, it only acts on the car shown |
 
 ### 🔢 Numbers
 
@@ -129,7 +129,7 @@ E.ON keeps the target charge and ready-by time together, so changing one sends t
 
 ### 🚗 Two or more cars
 
-The E.ON Next app can hold more than one car on an account, and E.ON smart-charges whichever one is plugged in. The entities above follow one car: the first E.ON lists. Once the account has two or more cars, every car also gets its own device, **E.ON _make model_** (numbered, in order of E.ON device ID, if two cars share a make and model), with:
+The E.ON Next app can hold more than one car on an account, and E.ON smart-charges whichever one is plugged in. The entities above follow one car: the one E.ON is smart charging, or one you pin with [Vehicle Choice](#-selects). Once the account has two or more cars, every car also gets its own device, **E.ON _make model_** (numbered, in order of E.ON device ID, if two cars share a make and model), with:
 
 | Entity | Description |
 |--------|-------------|
@@ -154,7 +154,9 @@ E.ON can keep more than one car registered for smart charging on one account. On
 
 Choosing a car instead pins it: polling, the Last Charging Session sensor, the Target Charge and Ready By entities, the Boost Charge and Smart Charging switches, and the actions with their `expected_vehicle_id` check all follow that car. The choice is kept across restarts (and re-authentication). E.ON is asked for its cars before the choice is made, so a car it no longer lists can't be chosen, and if E.ON stops listing the chosen car later the integration goes back to Automatic. The `vehicle_ids` attribute gives each car's ID, `following` names the car the entities follow now, and `chosen` is true while a car is pinned.
 
-Choosing a car only changes which car the integration follows: nothing is sent to E.ON, which decides by itself which car to smart charge. To pause E.ON's smart charging on one car, use that car's own **Smart Charging** switch (see [Two or more cars](#-two-or-more-cars)). See also [Two cars, one charger](#two-cars-one-charger).
+Choosing a car only changes which car the integration follows: nothing is sent to E.ON, which decides by itself which car to smart charge. Target Charge, Ready By, Boost Charge and Smart Charging only change the car they show. If E.ON has moved to another car since the last update, nothing is sent: you get an error and the entities are refreshed to the new car. To change a particular car whichever one is followed, use the controls on that car's own device.
+
+To pause E.ON's smart charging on one car, use that car's own **Smart Charging** switch (see [Two or more cars](#-two-or-more-cars)). See also [Two cars, one charger](#two-cars-one-charger).
 
 ### ▶️ Actions
 
@@ -163,9 +165,9 @@ Choosing a car only changes which car the integration follows: nothing is sent t
 | `eon_next_home.set_charge_preferences` | Sets the target charge (`target_charge`, 10–100% in steps of 5), the ready-by time (`ready_by`, hours and minutes: seconds are dropped) or both in one call, then checks E.ON kept them. A value you leave out stays as E.ON holds it. Returns what E.ON now holds, with the `vehicle_id` of the car it went to |
 | `eon_next_home.replan` | Asks E.ON to plan the charging again by moving the target charge 5% and straight back, the same trick that works by hand in the app when E.ON's slots don't line up with the ready-by time. Returns what E.ON holds afterwards, with the `vehicle_id` of the car it went to. Refuses if E.ON holds no charging preferences, rather than creating some. If the target changes in the meantime (set in the E.ON Next app, say), the replan stops with an error and keeps that target: before the nudge, nothing is sent; after it, the old target isn't put back over the new one (unless the new one is the nudged value itself, which can't be told apart from the nudge). Either way the change itself makes E.ON plan again |
 
-To make sure the settings only ever go to a particular car, pass its ID as `expected_vehicle_id` to either action. E.ON is checked just before every write, including both steps of a replan, and if it's linked to another car (or none) the action stops without changing anything. Each car's ID is the `vehicle_id` attribute of the Vehicle sensor while E.ON is linked to that car: with two cars on one account, link each in the E.ON Next app once to note its ID. If E.ON switches car between the two steps of a replan, the first car is left 5% off its target and the action's error says so.
+To make sure the settings only ever go to a particular car, pass its ID as `expected_vehicle_id` to either action. E.ON is checked just before every write, including both steps of a replan, and if it's linked to another car (or none) the action stops without changing anything. Each car's ID is in the `vehicle_ids` attribute of **Vehicle Choice**. If E.ON switches car between the two steps of a replan, the first car is left 5% off its target and the action's error says so.
 
-Without it, both actions write to the car E.ON reports as linked at that moment, read just before the write, rather than the one seen at the last poll, and with no car linked they change nothing. A replan sends both steps to the car it first found, with or without `expected_vehicle_id`, so a switch part-way through can never send one car's target to the other. With `wait_for_plan`, the plan waited for is that of the car written to.
+Without it, both actions write to the pinned car or, on **Automatic**, the car E.ON is smart charging at that moment, read just before the write. Unlike the controls, they don't stop if that isn't the car seen at the last poll, so use `expected_vehicle_id` if it matters. With no car linked they change nothing. A replan sends both steps to the car it first found, with or without `expected_vehicle_id`, so a switch part-way through can never send one car's target to the other. With `wait_for_plan`, the plan waited for is that of the car written to.
 
 Both take an optional `config_entry_id`, only needed if you have more than one E.ON Next account set up. For example, to charge to 100% by 04:00:
 
@@ -217,7 +219,7 @@ actions:
       ready_by: "04:00"
 ```
 
-`expected_vehicle_id` keeps this to the car that changed. The action sets the car E.ON lists first, so with several cars a change to another one stops it before anything is sent; that car's own Target Charge and Ready By controls set it instead.
+`expected_vehicle_id` keeps this to the car that changed. The action sets the car the EV entities follow, so with several cars a change to another one stops it before anything is sent; that car's own Target Charge and Ready By controls set it instead.
 
 ---
 

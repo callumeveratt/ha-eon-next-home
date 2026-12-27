@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -276,7 +278,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """Return DeviceInfo for the EV device (used by all entity platforms)."""
         ev_device = _ev_device(self.data)
         name = (
-            ev_device.get("name", "E.ON Next EV")
+            self._kept_device_name() or ev_device.get("name") or "E.ON Next EV"
             if self._entry.data.get(CONF_NAME_DEVICE_AFTER_VEHICLE)
             else DEVICE_NAME
         )
@@ -297,6 +299,15 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
     def ev_device_id(self) -> str | None:
         """Return the Kraken device ID of the EV (from the devices query)."""
         return _ev_device(self.data).get("id")
+
+    @property
+    def shown_vehicle_id(self) -> str | None:
+        """The car the EV entities show, for a control to act on that car only.
+
+        On a poll that found no car it's the car they last followed, so a car
+        that appears before the next poll isn't changed unseen.
+        """
+        return self.ev_device_id or self._followed
 
     @property
     def ev_vehicles(self) -> list[dict[str, Any]]:
@@ -330,9 +341,16 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         limited, and that refresh sees no change made outside Home Assistant.
         """
         async with self._prefs_lock:
-            listed = await self.async_graphql_query(
-                QUERY_DEVICE_PREFERENCES, {"accountNumber": self.account_number}
-            )
+            # As for a write: a poll that overlaps this read keeps the
+            # preferences shown, so it can't report the same change again
+            self._prefs_version += 1
+            self._prefs_writing += 1
+            try:
+                listed = await self.async_graphql_query(
+                    QUERY_DEVICE_PREFERENCES, {"accountNumber": self.account_number}
+                )
+            finally:
+                self._prefs_writing -= 1
             cars = [
                 d
                 for d in listed.get("devices") or []
@@ -343,6 +361,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                     f"E.ON Next has no car {vehicle_id} on this account; nothing "
                     "was changed"
                 )
+            # Changed in the E.ON Next app since the last poll: announced now,
+            # as once shown the next poll sees no difference
+            for changed in self._note_outside_change(self.data, listed):
+                self._show_schedules(changed.get("id"), _schedules_of(changed))
             self.chosen_vehicle_id = vehicle_id
             self._choice = object()
             self.hass.config_entries.async_update_entry(
@@ -413,9 +435,6 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         if held and not any(d.get("id") == vehicle_id for d in devices):
             others = [d for d in devices if d.get("deviceType") != "ELECTRIC_VEHICLES"]
             held = {**held, "devices": [*cars, *others]}
-        # Its preferences as E.ON holds them now, not as last polled, so no
-        # stale settings show and the next poll sees no outside change
-        fresh = next(c for c in cars if c.get("id") == vehicle_id)
         shown = _chosen_first(_with_states(held, states), vehicle_id)
         plan = next(
             (
@@ -425,17 +444,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             ),
             [],
         )
-        shown = {
-            **shown,
-            "devices": [
-                {**d, "preferences": fresh.get("preferences")}
-                if d.get("id") == vehicle_id
-                else d
-                for d in shown.get("devices") or []
-            ],
-            "flexPlannedDispatches": plan,
-        }
-        self.async_set_updated_data(_with_legacy_keys(shown))
+        self.async_set_updated_data(
+            _with_legacy_keys({**shown, "flexPlannedDispatches": plan})
+        )
 
     @property
     def command_lock(self) -> asyncio.Lock:
@@ -520,6 +531,35 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             return await self._async_write_preferences(
                 target_soc, ready_by, announce, expected_vehicle_id
             )
+
+    async def async_set_shown_preferences(
+        self, target_soc: int | None = None, ready_by: str | None = None
+    ) -> dict[str, Any]:
+        """async_set_charge_preferences for a control: only for the car it shows."""
+        async with self.only_shown_car() as shown:
+            return await self.async_set_charge_preferences(
+                target_soc, ready_by, expected_vehicle_id=shown
+            )
+
+    @asynccontextmanager
+    async def only_shown_car(self) -> AsyncIterator[str | None]:
+        """Give a control the car it shows, and refresh if E.ON is on another.
+
+        E.ON may have moved to another car since the last poll. A change made
+        with a control is meant for the car on screen, so the block raises
+        OtherVehicleError rather than send it, and the entities are refreshed
+        to show the car E.ON is on now.
+        """
+        shown = _ev_device(self.data).get("name") or "the car shown"
+        try:
+            yield self.shown_vehicle_id
+        except OtherVehicleError as err:
+            await self.async_request_refresh()
+            raise OtherVehicleError(
+                f"E.ON Next is now on {err.found}, not {shown}, so nothing was "
+                "changed. Check which car is shown, then try again",
+                err.found,
+            ) from err
 
     async def _async_write_preferences(
         self,
@@ -675,6 +715,17 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """The car E.ON reports as linked right now (read fresh, not polled)."""
         return _ev_device(await self._async_read_preferences()).get("id")
 
+    async def async_shown_vehicle_id(self, shown: str | None) -> str | None:
+        """The linked car, read fresh, if it's still the one a control shows.
+
+        Raises OtherVehicleError if E.ON is on another car now. None if E.ON
+        has no car.
+        """
+        now = await self._async_read_preferences()
+        if not _ev_device(now).get("id"):
+            return None
+        return _checked_vehicle(now, shown)["id"]
+
     async def async_planned_dispatches(
         self, device_id: str | None
     ) -> list[dict[str, Any]]:
@@ -717,8 +768,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
         A check that fails is skipped; if every one fails, that's an error. So
         is E.ON switching to another car while waiting: its plan can't be
-        compared with this one's.
+        compared with this one's. The write can have gone to a car E.ON moved to
+        since the last poll; the car polled then isn't a switch, and is
+        accepted until a poll finds the car written to.
         """
+        polled = self.device_id
         plan: list[dict[str, Any]] | None = None
         # The plan read before `plan`
         earlier: list[dict[str, Any]] | None = (
@@ -738,7 +792,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 _LOGGER.debug("Couldn't check E.ON Next's plan, trying again: %s", err)
                 failed = err
             # Polls carry on meanwhile and follow E.ON to the car it's linked to
-            if self.device_id != device_id:
+            if self.device_id == device_id:
+                polled = device_id
+            elif self.device_id != polled:
                 raise HomeAssistantError(
                     "The charging preferences were set, but E.ON Next switched "
                     "to another car while waiting for its plan"
@@ -1269,6 +1325,34 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         )
         return await self.async_graphql_query(query, variables)
 
+    def _registry_device(self) -> dr.DeviceEntry | None:
+        """The account's EV device as registered, or None before it's added."""
+        # Looked up through the entry's own devices: async_get_device by
+        # identifiers is deprecated, and its replacements need a newer HA
+        # than this integration supports
+        identifier = (DOMAIN, self.account_number)
+        return next(
+            (
+                d
+                for d in dr.async_entries_for_config_entry(
+                    dr.async_get(self.hass), self._entry.entry_id
+                )
+                if identifier in d.identifiers
+            ),
+            None,
+        )
+
+    def _kept_device_name(self) -> str | None:
+        """The name the device already has, while a car on the account has it.
+
+        For entries whose device is named after the car: Automatic moves
+        between cars, and a restart then mustn't rename the device after
+        whichever is followed. Once that car has gone, the name is free.
+        """
+        device = self._registry_device()
+        names = {car.get("name") for car in self.ev_vehicles}
+        return device.name if device and device.name in names else None
+
     def _sync_device_info(self, ev: dict[str, Any]) -> None:
         """Keep the device's make and model in step with the car E.ON is linked to.
 
@@ -1278,27 +1362,13 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """
         if not ev:
             return
-        registry = dr.async_get(self.hass)
-        # Looked up through the entry's own devices: async_get_device by
-        # identifiers is deprecated, and its replacements need a newer HA
-        # than this integration supports
-        identifier = (DOMAIN, self.account_number)
-        device = next(
-            (
-                d
-                for d in dr.async_entries_for_config_entry(
-                    registry, self._entry.entry_id
-                )
-                if identifier in d.identifiers
-            ),
-            None,
-        )
+        device = self._registry_device()
         if device is None:
             return
         manufacturer = ev.get("make") or "E.ON Next"
         model = ev.get("model")
         if (device.manufacturer, device.model) != (manufacturer, model):
-            registry.async_update_device(
+            dr.async_get(self.hass).async_update_device(
                 device.id, manufacturer=manufacturer, model=model
             )
 
@@ -1563,6 +1633,15 @@ def _chosen_first(data: dict[str, Any], vehicle_id: str | None) -> dict[str, Any
     return {**data, "devices": chosen + rest}
 
 
+class OtherVehicleError(ServiceValidationError):
+    """E.ON is on another car (or none) than the one a change is for; nothing sent."""
+
+    def __init__(self, message: str, found: str) -> None:
+        """Keep the name of the car E.ON is on (or "no vehicle")."""
+        super().__init__(message)
+        self.found = found
+
+
 class VehicleSwitchedError(HomeAssistantError):
     """Preferences were sent, but E.ON then reported another car (or none)."""
 
@@ -1602,8 +1681,9 @@ def _checked_vehicle(
             "E.ON Next has no car linked, so there's nothing to set; nothing was "
             "changed"
         )
-    raise ServiceValidationError(
-        f"E.ON Next is linked to {found}, not vehicle {expected}; nothing was changed"
+    raise OtherVehicleError(
+        f"E.ON Next is linked to {found}, not vehicle {expected}; nothing was changed",
+        found,
     )
 
 
