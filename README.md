@@ -150,9 +150,9 @@ A car added to the account later gets its device after the next poll, with no re
 |--------|-------------|----------|
 | Vehicle Choice | Which car the EV entities and actions follow, when E.ON has more than one registered on the account: **Automatic** (the car E.ON is smart charging) or a car you pin | Config |
 
-E.ON can keep more than one car registered for smart charging on one account. On **Automatic**, the default, the integration follows the car E.ON is smart charging: when E.ON starts managing one car's charging (smart charging in progress, or boosting), the EV entities move to that car, and they stay on it after it's unplugged until E.ON takes on another. So a car that's plugged in but that E.ON hasn't planned for yet isn't followed: to change its settings use its own device, and to use `replan` on it, pin it here first. Automatic sends nothing to E.ON. With one car it simply follows that car.
+E.ON can keep more than one car registered for smart charging on one account. On **Automatic**, the default, the integration follows the car E.ON is smart charging: when E.ON starts managing one car's charging (smart charging in progress, or boosting), the EV entities move to that car, and they stay on it after it's unplugged until E.ON takes on another, or until another car (only one) is plugged in and ready. So if E.ON doesn't plan for a car you've just plugged in, **Smart Charge No Plan** and `replan` are already about that car. Automatic sends nothing to E.ON. With one car it simply follows that car.
 
-Choosing a car instead pins it: polling, the Last Charging Session sensor, the Target Charge and Ready By entities, the Boost Charge and Smart Charging switches, and the actions with their `expected_vehicle_id` check all follow that car. The choice is kept across restarts (and re-authentication). E.ON is asked for its cars before the choice is made, so a car it no longer lists can't be chosen, and if E.ON stops listing the chosen car later the integration goes back to Automatic. The `vehicle_ids` attribute gives each car's ID, `following` names the car the entities follow now, and `chosen` is true while a car is pinned.
+Choosing a car instead pins it: polling, the Last Charging Session sensor, the Target Charge and Ready By entities, the Boost Charge and Smart Charging switches, and the actions with their `expected_vehicle_id` check all follow that car. So do Cheap Rate, Effective Rate and Cheap Until: they count that car's smart-charging slots, so while you pin one car they miss a slot E.ON gives another. The choice is kept across restarts (and re-authentication). E.ON is asked for its cars before the choice is made, so a car it no longer lists can't be chosen, and if E.ON stops listing the chosen car later the integration goes back to Automatic. The `vehicle_ids` attribute gives each car's ID, `following` names the car the entities follow now, and `chosen` is true while a car is pinned.
 
 Choosing a car only changes which car the integration follows: nothing is sent to E.ON, which decides by itself which car to smart charge. Target Charge, Ready By, Boost Charge and Smart Charging only change the car they show. If E.ON has moved to another car since the last update, nothing is sent: you get an error and the entities are refreshed to the new car. To change a particular car whichever one is followed, use the controls on that car's own device.
 
@@ -432,7 +432,7 @@ Open **E.ON Next Vehicle Choice** in Home Assistant. If it lists both cars, E.ON
 
 **2. Leave Vehicle Choice on Automatic**
 
-Then plug in. Once E.ON is managing the car's charging, the EV entities move to it.
+Then plug in. The EV entities move to the car once E.ON sees that the other one is unplugged and this one is plugged in, or as soon as it starts managing this one's charging.
 
 **3. Let E.ON see the car**
 

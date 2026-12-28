@@ -62,6 +62,7 @@ from .const import (
     QUERY_EV_DATA_NO_OCPP,
     QUERY_EV_DATA_WITH_DISPATCHES,
     QUERY_EV_DATA_WITH_DISPATCHES_NO_OCPP,
+    SMART_CONTROL_CAPABLE,
     SMART_CONTROL_MANAGED_STATES,
     SMART_CONTROL_NOT_AVAILABLE,
     VEHICLE_LINK_BROKEN_STATES,
@@ -774,10 +775,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         stop waiting, but it may be out of date, so changed is None. With no
         `before` at all, the plan is the first one two checks agree on.
 
-        A check that fails is skipped; if every one fails, that's an error. So
-        is E.ON switching to another car while waiting: its plan can't be
-        compared with this one's. The write can have gone to a car E.ON moved to
-        since the last poll; the car polled then isn't a switch, and is
+        A check that fails is skipped; if every one fails, that's an error. So is E.ON
+        (or Vehicle Choice) moving to another car while waiting: its plan can't
+        be compared with this one's. The write can have gone to a car E.ON moved
+        to since the last poll; the car polled then isn't a switch, and is
         accepted until a poll finds the car written to.
         """
         polled = self.device_id
@@ -804,8 +805,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 polled = device_id
             elif self.device_id != polled:
                 raise HomeAssistantError(
-                    "The charging preferences were set, but E.ON Next switched "
-                    "to another car while waiting for its plan"
+                    "The charging preferences were set, but the integration moved "
+                    "to another car while waiting for the plan"
                 )
             if looked is None:
                 continue
@@ -1212,7 +1213,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                     "Answer from before a vehicle choice, whose refresh failed"
                 )
             return self.data
-        if chosen and _ev_device(data) and ev_id != chosen:
+        if chosen and ev_id and ev_id != chosen:
             # E.ON lists cars but not the chosen one: back to Automatic for good,
             # so it isn't pinned again if it comes back. Not on an answer with
             # no car, which E.ON gives briefly while it switches car
@@ -1611,9 +1612,11 @@ def _car_to_follow(
 
     Automatic (no choice, or a chosen car E.ON no longer lists) follows the
     car E.ON is smart charging: the one car whose charging it is managing now
-    (SMART_CONTROL_MANAGED_STATES). With none or several, it stays on the car
-    shown, so the entities don't jump when a car is unplugged. With neither,
-    it's E.ON's first car. A car listed without an ID can't be followed.
+    (SMART_CONTROL_MANAGED_STATES). With none, and the car shown away or
+    unplugged, it's the one other car that's plugged in and ready: E.ON may
+    never plan for it, and that's when its state matters. Otherwise it stays on
+    the car shown, so the entities don't jump when a car is unplugged. With
+    neither, it's E.ON's first car. A car listed without an ID can't be followed.
     """
     cars = [
         d
@@ -1622,12 +1625,17 @@ def _car_to_follow(
     ]
     if chosen and any(d.get("id") == chosen for d in cars):
         return chosen
+    states = {d["id"]: (d.get("status") or {}).get("currentState") for d in cars}
     managed = [
-        d.get("id")
-        for d in cars
-        if (d.get("status") or {}).get("currentState") in SMART_CONTROL_MANAGED_STATES
+        i for i, state in states.items() if state in SMART_CONTROL_MANAGED_STATES
     ]
-    return managed[0] if len(managed) == 1 else shown
+    if len(managed) == 1:
+        return managed[0]
+    if not managed and states.get(shown) == SMART_CONTROL_NOT_AVAILABLE:
+        ready = [i for i, state in states.items() if state == SMART_CONTROL_CAPABLE]
+        if len(ready) == 1:
+            return ready[0]
+    return shown if shown in states or not states else next(iter(states))
 
 
 def _chosen_first(data: dict[str, Any], vehicle_id: str | None) -> dict[str, Any]:

@@ -150,7 +150,7 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 if device_id := reauth_entry.data.get(CONF_DEVICE_ID):
                     data[CONF_DEVICE_ID] = device_id
                 # The car chosen on an account with more than one: without it
-                # the entities and actions would move to E.ON's first car
+                # the entities and actions would go back to Automatic
                 if vehicle_id := reauth_entry.data.get(CONF_VEHICLE_ID):
                     data[CONF_VEHICLE_ID] = vehicle_id
                 # An entry migrated from minor version 1 keeps its device named

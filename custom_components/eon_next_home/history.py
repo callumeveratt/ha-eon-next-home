@@ -190,11 +190,12 @@ class EonNextChargingHistoryCoordinator(
                 (NO_DEVICE_ERROR, RATE_LIMIT_ERROR),
                 timedelta(minutes=HISTORY_SCAN_INTERVAL),
             )
-        self._note_good_poll()
         if self._meant() != car:
             # The car changed while this was out: follow_car has dropped the
-            # old car's sessions and asked again, so don't put them back
+            # old car's sessions and asked again, so don't put them back. Not
+            # used, so it doesn't count as a good poll either
             return self.data
+        self._note_good_poll()
         devices = data.get("devices") or []
         cars = [d for d in devices if d.get("deviceType") == "ELECTRIC_VEHICLES"]
         # Each car's own sessions (the query already lists every car), built

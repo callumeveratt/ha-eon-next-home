@@ -1165,7 +1165,8 @@ IN_PROGRESS, OFF_CABLE = "SMART_CONTROL_IN_PROGRESS", "SMART_CONTROL_NOT_AVAILAB
             "S-409a",
         ),
         ([TESLA, SKODA], None, "S-409a", "S-409a"),
-        ([_state(TESLA, OFF_CABLE), SKODA], None, "T-3df0", "T-3df0"),
+        # The car shown is off the cable, the other plugged in and ready
+        ([_state(TESLA, OFF_CABLE), SKODA], None, "T-3df0", "S-409a"),
         (
             [_state(TESLA, IN_PROGRESS), _state(SKODA, "BOOSTING")],
             None,
@@ -1875,10 +1876,11 @@ async def test_a_dropped_pin_is_a_validation_error_on_every_control(
 ) -> None:
     coord = make_coord(data={**BASE_DATA, CONF_VEHICLE_ID: "T-3df0"})
     coord.data = coord_mod._with_legacy_keys(SHOWN)
-    err, mutate, _ = await _control(coord, name, {"devices": [SKODA]})
+    err, mutate, refresh = await _control(coord, name, {"devices": [SKODA]})
     assert type(err) is ServiceValidationError
     assert str(err).startswith("E.ON Next no longer lists the chosen car T-3df0")
     mutate.assert_not_awaited()
+    refresh.assert_awaited_once_with()
 
 
 async def test_an_action_still_goes_to_the_car_e_on_moved_to(make_coord) -> None:
@@ -1932,7 +1934,7 @@ async def test_a_car_moved_to_before_the_wait_isnt_a_switch(make_coord, polled) 
 @pytest.mark.parametrize("polled", [["C"], [None], ["B", "A"], ["B", "C"]])
 async def test_a_switch_during_the_wait_is_still_reported(make_coord, polled) -> None:
     coord = make_coord(data={**BASE_DATA, CONF_DEVICE_ID: "A"})
-    with pytest.raises(HomeAssistantError, match="switched to another car"):
+    with pytest.raises(HomeAssistantError, match="moved to another car"):
         await _wait_on(coord, "B", polled)
 
 
@@ -2131,3 +2133,95 @@ async def test_history_fetched_with_no_car_shown_is_the_last_cars(
     with patch.object(coord, "async_graphql_query", AsyncMock(return_value=HISTORY)):
         data = await history._async_update_data()
     assert [s["start"] for s in data["sessions"]] == ["skoda"]
+
+
+NAMELESS = {"name": "Unknown", "deviceType": "ELECTRIC_VEHICLES", "id": None}
+
+
+@pytest.mark.parametrize("shown", [None, "GONE"])
+def test_a_car_without_an_id_listed_first_is_passed_over(shown) -> None:
+    data = {"devices": [NAMELESS, _managed(SKODA, False), _managed(TESLA, False)]}
+    assert coord_mod._car_to_follow(data, None, shown) == "S-409a"
+
+
+async def test_a_pin_is_kept_when_the_only_car_listed_has_no_id(make_coord) -> None:
+    coord = make_coord(
+        data={**BASE_DATA, "token_expiry": 2**40, CONF_VEHICLE_ID: "T-3df0"}
+    )
+    with patch.object(
+        coord,
+        "async_graphql_query",
+        AsyncMock(return_value={"devices": [NAMELESS], "flexPlannedDispatches": []}),
+    ):
+        await coord._async_update_data()
+    assert coord.chosen_vehicle_id == "T-3df0"
+
+
+async def test_history_not_used_isnt_a_good_poll(hass, make_coord) -> None:
+    coord = make_coord()
+    coord.data = {"devices": [SKODA, TESLA]}
+    history = EonNextChargingHistoryCoordinator(hass, coord)
+
+    async def answer(*_):
+        coord.data = {"devices": [TESLA, SKODA]}
+        return HISTORY
+
+    with (
+        patch.object(coord, "async_graphql_query", AsyncMock(side_effect=answer)),
+        patch.object(history, "_note_good_poll") as good,
+    ):
+        await history._async_update_data()
+        good.assert_not_called()
+        await history._async_update_data()
+        good.assert_called_once_with()
+
+
+def _in(car, state):
+    return {**car, "status": {"currentState": state}}
+
+
+@pytest.mark.parametrize(
+    "tesla, skoda, others, expected",
+    [
+        # The Tesla (shown) is unplugged and the Skoda plugged in, not planned
+        ("SMART_CONTROL_NOT_AVAILABLE", "SMART_CONTROL_CAPABLE", [], "S-409a"),
+        # Neither is plugged in
+        ("SMART_CONTROL_NOT_AVAILABLE", "SMART_CONTROL_NOT_AVAILABLE", [], "T-3df0"),
+        # Both are, or the Tesla's state doesn't say it's away
+        ("SMART_CONTROL_CAPABLE", "SMART_CONTROL_CAPABLE", [], "T-3df0"),
+        ("LOST_CONNECTION", "SMART_CONTROL_CAPABLE", [], "T-3df0"),
+        (None, "SMART_CONTROL_CAPABLE", [], "T-3df0"),
+        ("SMART_CONTROL_NOT_AVAILABLE", "LOST_CONNECTION", [], "T-3df0"),
+        # Two other cars are ready: no telling which
+        (
+            "SMART_CONTROL_NOT_AVAILABLE",
+            "SMART_CONTROL_CAPABLE",
+            [_in(_car("K-0001", "Kia"), "SMART_CONTROL_CAPABLE")],
+            "T-3df0",
+        ),
+        # Another car E.ON is managing comes first, whichever is ready
+        (
+            "SMART_CONTROL_NOT_AVAILABLE",
+            "SMART_CONTROL_CAPABLE",
+            [_in(_car("K-0001", "Kia"), "BOOSTING")],
+            "K-0001",
+        ),
+        # Several managed: no telling which, so not the one that's only ready
+        (
+            "SMART_CONTROL_NOT_AVAILABLE",
+            "SMART_CONTROL_CAPABLE",
+            [
+                _in(_car("K-0001", "Kia"), "BOOSTING"),
+                _in(_car("V-0002", "Volvo"), "SMART_CONTROL_IN_PROGRESS"),
+            ],
+            "T-3df0",
+        ),
+    ],
+)
+def test_automatic_moves_to_the_car_plugged_in_once_the_other_has_gone(
+    tesla, skoda, others, expected
+) -> None:
+    data = {"devices": [_in(TESLA, tesla), _in(SKODA, skoda), *others]}
+    assert coord_mod._car_to_follow(data, None, "T-3df0") == expected
+    # A pinned car is followed whatever the states
+    assert coord_mod._car_to_follow(data, "T-3df0", "S-409a") == "T-3df0"

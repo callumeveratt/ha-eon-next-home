@@ -355,9 +355,12 @@ SMART_CONTROL_READY_STATES = frozenset(
 )
 
 # SmartFlexDeviceState values in which E.ON is managing the car's charging now:
-# the car it is smart charging, which the Automatic vehicle choice follows.
-# SMART_CONTROL_CAPABLE isn't one: it says the car can be controlled, not that it is.
+# the car it is smart charging, which the Automatic vehicle choice follows
 SMART_CONTROL_MANAGED_STATES = frozenset({"SMART_CONTROL_IN_PROGRESS", "BOOSTING"})
+
+# Home and plugged in, with nothing planned (yet). Automatic only moves to a car
+# in this state once the car it follows is SMART_CONTROL_NOT_AVAILABLE
+SMART_CONTROL_CAPABLE = "SMART_CONTROL_CAPABLE"
 
 # Away or unplugged. E.ON has had no plan for a car in this state, so another
 # car's plan isn't read while it's in it: one request a poll saved per car
