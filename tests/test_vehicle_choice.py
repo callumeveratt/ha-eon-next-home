@@ -2225,3 +2225,14 @@ def test_automatic_moves_to_the_car_plugged_in_once_the_other_has_gone(
     assert coord_mod._car_to_follow(data, None, "T-3df0") == expected
     # A pinned car is followed whatever the states
     assert coord_mod._car_to_follow(data, "T-3df0", "S-409a") == "T-3df0"
+
+
+async def test_after_a_poll_with_no_car_a_read_stays_on_the_last_followed(
+    make_coord,
+) -> None:
+    # E.ON lists the Tesla first and is managing neither
+    coord = make_coord(data={**BASE_DATA, CONF_DEVICE_ID: "S-409a"})
+    coord.device_id = None
+    listed = {"devices": [TESLA, SKODA]}
+    with patch.object(coord, "async_graphql_query", AsyncMock(return_value=listed)):
+        assert await coord.async_linked_vehicle_id() == "S-409a"

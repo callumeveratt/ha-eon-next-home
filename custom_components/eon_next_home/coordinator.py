@@ -342,10 +342,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         limited, and that refresh sees no change made outside Home Assistant.
         """
         async with self._prefs_lock:
-            # As for a write: a poll that overlaps this read keeps the
-            # preferences shown, so it can't report the same change again
-            self._prefs_version += 1
-            self._prefs_writing += 1
+            # As for a write: a poll that finishes during this read keeps the
+            # preferences shown, so it can't report the same change first. (One
+            # that finishes after it is overtaken by the choice)
+            self._prefs_writing += 1  # pragma: no mutate: 0 while the lock is free
             try:
                 listed = await self.async_graphql_query(
                     QUERY_DEVICE_PREFERENCES, {"accountNumber": self.account_number}
@@ -628,7 +628,6 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 ev["id"],
                 previous,
                 announce,
-                by_id=bool(device_id),
             )
         finally:
             self._prefs_writing -= 1
@@ -942,14 +941,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         device_id: str,
         previous: list[dict[str, Any]],
         announce: bool,
-        *,
-        by_id: bool = False,
     ) -> dict[str, Any]:
         """Read back what was just written; show it, announce it, or raise.
 
         device_id and previous are the car and preferences E.ON held just
-        before the write. With by_id the car is found by its ID (one of
-        several), not as the car E.ON lists first.
+        before the write.
         """
         expected = normalise_schedules(
             [
@@ -960,18 +956,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         for attempt in range(2):
             if attempt:
                 await asyncio.sleep(CONFIRM_RETRY_DELAY)
-            ev = (
-                _listed_car(
-                    await self._async_read_preferences(pinned=False),
-                    device_id,
-                    written=True,
-                )
-                if by_id
-                else _checked_vehicle(
-                    await self._async_read_preferences(device_id),
-                    device_id,
-                    written=True,
-                )
+            # Read with the car written to first, whichever is followed now
+            ev = _checked_vehicle(
+                await self._async_read_preferences(device_id), device_id, written=True
             )
             schedules = _schedules_of(ev)
             if normalise_schedules(schedules) == expected:
@@ -1727,18 +1714,11 @@ def fleet_cars(data: dict[str, Any] | None) -> list[dict[str, Any]]:
     ]
 
 
-def _listed_car(
-    data: dict[str, Any], device_id: str, *, written: bool = False
-) -> dict[str, Any]:
+def _listed_car(data: dict[str, Any], device_id: str) -> dict[str, Any]:
     """The car with this ID in freshly read data; raises if E.ON no longer lists it."""
     car = _device_by_id(data, device_id)
     if car is not None:
         return car
-    if written:
-        raise VehicleSwitchedError(
-            "The charging preferences were sent, but E.ON Next no longer lists "
-            "this car, so they couldn't be confirmed"
-        )
     raise ServiceValidationError(
         "E.ON Next no longer lists this car; nothing was changed"
     )
