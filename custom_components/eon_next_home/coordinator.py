@@ -928,8 +928,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 f"E.ON Next no longer lists the chosen car {chosen}, so nothing "
                 "was changed. Choose a car (or Automatic) in Vehicle Choice"
             )
-        # With no car E.ON is managing it's the car followed, never one E.ON
-        # lists first
+        # With no car E.ON is managing it's the car followed (or, once that's
+        # unplugged, the one plugged in), never one E.ON lists first
         return _chosen_first(
             listed,
             _car_to_follow(listed, car or chosen, self.device_id or self._followed),
