@@ -125,29 +125,23 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
         # Raise rather than log, so the UI and any automation calling the
         # service see that E.ON didn't take the change
         verb = "start" if action == "BOOST" else "cancel"
-        # Held from finding the car to sending: another car can't be chosen
-        # in between
-        async with (
-            self.coordinator.only_shown_car() as shown,
-            self.coordinator.command_lock,
-        ):
-            try:
-                device_id = await _linked_device_id(
-                    self.coordinator, f"{verb} the boost charge", shown
-                )
-            except HomeAssistantError:
-                self._rollback()
-                raise
-            try:
-                await self.coordinator.async_graphql_mutation(
-                    MUTATION_BOOST_CHARGE,
-                    {"deviceId": device_id, "action": action},
-                )
-            except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
-                self._rollback()
-                raise HomeAssistantError(
-                    f"Couldn't {verb} the boost charge: {err}"
-                ) from err
+        try:
+            device_id = await _linked_device_id(
+                self.coordinator, f"{verb} the boost charge"
+            )
+        except HomeAssistantError:
+            self._rollback()
+            raise
+        try:
+            await self.coordinator.async_graphql_mutation(
+                MUTATION_BOOST_CHARGE,
+                {"deviceId": device_id, "action": action},
+            )
+        except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
+            self._rollback()
+            raise HomeAssistantError(
+                f"Couldn't {verb} the boost charge: {err}"
+            ) from err
         await self.coordinator.async_request_refresh()
 
 
@@ -210,47 +204,34 @@ class EonNextEVSmartControlSwitch(
         # Raise rather than log, so the UI and any automation calling the
         # service see that E.ON didn't take the change
         verb = "resume" if on else "suspend"
-        # Held from finding the car to sending: another car can't be chosen
-        # in between
-        async with (
-            self.coordinator.only_shown_car() as shown,
-            self.coordinator.command_lock,
-        ):
-            device_id = await _linked_device_id(
-                self.coordinator, f"{verb} smart charging", shown
+        device_id = await _linked_device_id(self.coordinator, f"{verb} smart charging")
+        self._optimistic_on = on
+        self.async_write_ha_state()
+        try:
+            await self.coordinator.async_graphql_mutation(
+                MUTATION_SMART_CONTROL,
+                {"deviceId": device_id, "action": "UNSUSPEND" if on else "SUSPEND"},
             )
-            self._optimistic_on = on
+        except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
+            self._optimistic_on = None
             self.async_write_ha_state()
-            try:
-                await self.coordinator.async_graphql_mutation(
-                    MUTATION_SMART_CONTROL,
-                    {"deviceId": device_id, "action": "UNSUSPEND" if on else "SUSPEND"},
-                )
-            except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
-                self._optimistic_on = None
-                self.async_write_ha_state()
-                raise HomeAssistantError(
-                    f"Couldn't {verb} E.ON smart charging: {err}"
-                ) from err
+            raise HomeAssistantError(
+                f"Couldn't {verb} E.ON smart charging: {err}"
+            ) from err
         await self.coordinator.async_request_refresh()
 
 
-async def _linked_device_id(
-    coordinator: EonNextEVCoordinator, what: str, shown: str | None
-) -> str:
-    """The car E.ON reports as linked right now, read fresh rather than polled.
+async def _linked_device_id(coordinator: EonNextEVCoordinator, what: str) -> str:
+    """The car shown, checked fresh: E.ON must still be on it.
 
-    With two cars on one account, the car seen at the last poll may not be the
-    one linked now, and a command sent to it would act on the other car. If it's
-    not the car shown, OtherVehicleError is raised rather than acting on a car
-    the user isn't looking at. what completes the error messages, e.g. "suspend
-    smart charging".
+    With two cars on one account, E.ON may have moved to another since the last
+    poll, and the command isn't meant for a car the user isn't looking at. what
+    completes the error messages, e.g. "suspend smart charging".
     """
     try:
-        return await coordinator.async_shown_vehicle_id(shown)
-    except ServiceValidationError:
-        # Another car, none, or the pinned car has gone: already says so
-        raise
+        return await coordinator.async_check_shown_vehicle()
+    except ServiceValidationError as err:
+        raise ServiceValidationError(f"Can't {what}: {err}") from err
     except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
         raise HomeAssistantError(
             f"Couldn't {what}: couldn't check which car E.ON Next is linked to: {err}"

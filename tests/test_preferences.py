@@ -129,24 +129,25 @@ async def test_guard_rejects_other_vehicle_before_write(make_coord):
 
 
 @pytest.mark.parametrize(
-    ("devices", "found"),
+    ("devices", "says"),
     [
         # Named by its ID when E.ON gives no name
-        ([{"id": "other", "deviceType": "ELECTRIC_VEHICLES"}], "other"),
+        (
+            [{"id": "other", "deviceType": "ELECTRIC_VEHICLES"}],
+            "is linked to other, not vehicle DEV1",
+        ),
         # No car linked at all
-        ([], "no vehicle"),
+        ([], "has no car linked"),
     ],
 )
-async def test_guard_names_what_eon_reports(make_coord, devices, found):
+async def test_guard_names_what_eon_reports(make_coord, devices, says):
     coord = _coord_with(make_coord, _week())
     with (
         patch.object(
             coord, "async_graphql_query", AsyncMock(return_value={"devices": devices})
         ),
         patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
-        pytest.raises(
-            ServiceValidationError, match=f"is linked to {found}, not vehicle DEV1"
-        ),
+        pytest.raises(ServiceValidationError, match=says),
     ):
         await coord.async_set_charge_preferences(
             target_soc=85, expected_vehicle_id="DEV1"
@@ -186,8 +187,8 @@ async def test_a_switch_after_the_write_is_not_a_validation_error(make_coord):
         )
     assert not isinstance(raised.value, ServiceValidationError)
     assert str(raised.value) == (
-        "The charging preferences were sent to vehicle DEV1, but E.ON Next now "
-        "reports My EV, so they couldn't be confirmed"
+        "The charging preferences were sent, but E.ON Next no longer lists this "
+        "car, so they couldn't be confirmed"
     )
     assert mutate.await_args.args[1]["input"]["deviceId"] == "DEV1"
 
@@ -226,7 +227,7 @@ async def test_replan_guard_checks_again_before_restore(make_coord, expected):
     assert _sent(mutate) == [("04:00", 95)]
     assert not isinstance(raised.value, ServiceValidationError)
     assert str(raised.value) == (
-        "E.ON Next switched car part-way through re-planning, so vehicle DEV1 "
+        "E.ON Next stopped listing the car during re-planning, so vehicle DEV1 "
         "was left at 95%"
     )
 
@@ -249,7 +250,7 @@ async def test_replan_says_when_a_switch_follows_the_nudge(make_coord, expected)
     # The restore isn't attempted: it can't be sent to the right car
     assert _sent(mutate) == [("04:00", 95)]
     assert str(raised.value) == (
-        "E.ON Next switched car part-way through re-planning, so vehicle DEV1 "
+        "E.ON Next stopped listing the car during re-planning, so vehicle DEV1 "
         "may have been left at 95%"
     )
 
@@ -309,8 +310,8 @@ async def test_replan_says_when_the_restore_couldnt_be_confirmed(make_coord, exp
         await coord.async_replan(expected_vehicle_id=expected)
     assert _sent(mutate) == [("04:00", 95), ("04:00", 100)]
     assert str(raised.value) == (
-        "Re-planning sent vehicle DEV1 back to 100%, but E.ON Next switched car "
-        "before that could be confirmed, so its target is unknown"
+        "Re-planning sent vehicle DEV1 back to 100%, but E.ON Next stopped "
+        "listing it before that was confirmed, so its target is unknown"
     )
 
 
@@ -1059,8 +1060,8 @@ async def test_an_unguarded_write_is_confirmed_against_the_car_written_to(
         await coord.async_set_charge_preferences(100, "04:00")
     await hass.async_block_till_done()
     assert str(raised.value) == (
-        "The charging preferences were sent to vehicle DEV1, but E.ON Next now "
-        "reports My EV, so they couldn't be confirmed"
+        "The charging preferences were sent, but E.ON Next no longer lists this "
+        "car, so they couldn't be confirmed"
     )
     assert _payloads(events) == []
 

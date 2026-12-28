@@ -443,7 +443,7 @@ class EonNextNoPlanBinarySensor(
         self._seen: dict[str, Any] | None = (
             None  # pragma: no mutate: no coordinator data is "" either
         )
-        # The car the wait is for: another car (Vehicle Choice) starts afresh
+        # The car the wait is for: another car starts afresh
         self._car: str | None = None
 
     def _check(self) -> dict[str, Any]:

@@ -547,7 +547,7 @@ async def test_another_car_while_waiting_is_an_error(make_coord, new_car, look) 
     ):
         with pytest.raises(
             HomeAssistantError,
-            match=r"^The charging preferences were set, but the integration moved to another car while waiting for the plan$",
+            match=r"^The charging preferences were set, but E\.ON Next switched to another car while waiting for its plan$",
         ):
             await coord.async_wait_for_new_plan([EARLY], "DEV1")
     # It still asked about the car the preferences were set for

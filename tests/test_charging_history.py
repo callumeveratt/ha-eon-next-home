@@ -208,6 +208,7 @@ async def test_coordinator_polls_every_30_minutes(hass, ev) -> None:
 
 
 async def test_coordinator_fetches_and_parses(hass, ev) -> None:
+    ev.data = {"devices": _history()["devices"]}
     history = EonNextChargingHistoryCoordinator(hass, ev)
     reply = _history(
         completed=[{"start": "a", "end": "2026-12-04T06:30:00+00:00", "delta": "-2"}]

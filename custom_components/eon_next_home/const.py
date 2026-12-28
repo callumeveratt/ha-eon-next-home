@@ -11,9 +11,6 @@ CONF_TOKEN = "token"
 CONF_TOKEN_EXPIRY = "token_expiry"  # Unix timestamp
 CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
-# The car chosen with the Vehicle Choice select, for accounts with more than one
-# car registered for smart charging. Absent: Automatic
-CONF_VEHICLE_ID = "vehicle_id"
 # Set on entries made before 1.6 (by the minor-version migration): the device
 # keeps taking its name from the car E.ON is linked to, as it always did, so
 # nothing is renamed. New entries name the device DEVICE_NAME instead, which
@@ -317,7 +314,7 @@ query GetDevicePreferences($accountNumber: String!) {
     id
     name
     deviceType
-    status { isSuspended currentState }
+    status { currentState }
     preferences { schedules { dayOfWeek time max } }
   }
 }
@@ -354,12 +351,10 @@ SMART_CONTROL_READY_STATES = frozenset(
     {"SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"}
 )
 
-# SmartFlexDeviceState values in which E.ON is managing the car's charging now:
-# the car it is smart charging, which the Automatic vehicle choice follows
+# SmartFlexDeviceState values in which E.ON is managing the car's charging now
 SMART_CONTROL_MANAGED_STATES = frozenset({"SMART_CONTROL_IN_PROGRESS", "BOOSTING"})
 
-# Home and plugged in, with nothing planned (yet). Automatic only moves to a car
-# in this state once the car it follows is SMART_CONTROL_NOT_AVAILABLE
+# Home and plugged in, with nothing planned (yet)
 SMART_CONTROL_CAPABLE = "SMART_CONTROL_CAPABLE"
 
 # Away or unplugged. E.ON has had no plan for a car in this state, so another

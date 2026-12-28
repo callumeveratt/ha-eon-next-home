@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
-from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
 import pytest
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.eon_next_home.switch import (
@@ -34,13 +32,10 @@ def _switch(data, ev_device_id="EV1", device_id="DEV1", linked="EV1"):
         device_info={},
         ev_device_id=ev_device_id,
         device_id=device_id,
-        # The real check on the car shown is tested in test_vehicle_choice.py
-        only_shown_car=lambda: nullcontext(ev_device_id),
-        async_shown_vehicle_id=AsyncMock(return_value=linked),
+        async_check_shown_vehicle=AsyncMock(return_value=linked),
         async_graphql_mutation=AsyncMock(),
         async_request_refresh=AsyncMock(),
         async_add_listener=lambda *a, **k: lambda: None,
-        command_lock=asyncio.Lock(),
     )
     switch = EonNextEVSmartControlSwitch(coordinator)
     switch.async_write_ha_state = lambda: None
@@ -87,13 +82,26 @@ async def test_turn_on_resumes() -> None:
     assert switch.is_on is True
 
 
+async def test_a_refusal_is_reported() -> None:
+    switch, coord = _switch(_data(False))
+    coord.async_check_shown_vehicle.side_effect = ServiceValidationError("not this car")
+    with pytest.raises(
+        ServiceValidationError,
+        match="^Can't suspend smart charging: not this car$",
+    ):
+        await switch.async_turn_off()
+    coord.async_graphql_mutation.assert_not_awaited()
+    assert switch.is_on is True
+    assert switch.assumed_state is False
+
+
 @pytest.mark.parametrize(
     "error",
     [UpdateFailed("nope"), aiohttp.ClientConnectionError("nope"), TimeoutError()],
 )
 async def test_refuses_when_the_linked_car_cant_be_read(error) -> None:
     switch, coord = _switch(_data(True))
-    coord.async_shown_vehicle_id.side_effect = error
+    coord.async_check_shown_vehicle.side_effect = error
     with pytest.raises(
         HomeAssistantError,
         match="^Couldn't resume smart charging: couldn't check which car",
@@ -140,24 +148,3 @@ def test_mutation_shape() -> None:
         in MUTATION_SMART_CONTROL
     )
     assert "$deviceId: ID!" in MUTATION_SMART_CONTROL
-
-
-async def test_holds_the_command_lock_from_finding_the_car_to_sending() -> None:
-    # Another car can't be chosen in between
-    switch, coord = _switch(_data(False))
-
-    async def locked(*_):
-        assert coord.command_lock.locked()
-        return "EV1"
-
-    coord.async_shown_vehicle_id = AsyncMock(side_effect=locked)
-    coord.async_graphql_mutation = AsyncMock(side_effect=locked)
-    await switch.async_turn_off()
-    coord.async_graphql_mutation.assert_awaited_once()
-    assert not coord.command_lock.locked()
-
-
-async def test_asks_for_the_car_shown() -> None:
-    switch, coord = _switch(_data(False))
-    await switch.async_turn_on()
-    coord.async_shown_vehicle_id.assert_awaited_once_with("EV1")
