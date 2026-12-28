@@ -133,7 +133,10 @@ async def test_nothing_is_written_when_eon_no_longer_lists_the_car(
     with (
         patch.object(coord, "async_graphql_query", AsyncMock(return_value=only_first)),
         patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
-        pytest.raises(HomeAssistantError, match="nothing was changed$"),
+        pytest.raises(
+            HomeAssistantError,
+            match="^E.ON Next no longer lists this car; nothing was changed$",
+        ),
     ):
         await coord.async_set_device_preferences("CAR2", target_soc=80)
     mutate.assert_not_awaited()
