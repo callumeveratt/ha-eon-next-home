@@ -656,3 +656,13 @@ def test_a_car_no_longer_listed_is_said_so() -> None:
         match=r"^E\.ON Next no longer lists this car; nothing was changed$",
     ):
         coord_mod._listed_car({"devices": [SKODA]}, "T-3df0")
+
+
+async def test_moving_to_another_car_starts_quick_polling(make_coord) -> None:
+    # Both only ready and with no plan: the car itself is all that's different
+    coord = _on(make_coord, "T-3df0")
+    coord._adapt_interval({"devices": [_tesla(), _skoda(AWAY)]})
+    coord._adapt_interval({"devices": [_tesla(), _skoda(AWAY)]})
+    assert coord._busy_until is None
+    coord._adapt_interval({"devices": [_skoda(), _tesla(AWAY)]})
+    assert coord._busy_until is not None

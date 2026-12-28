@@ -1019,20 +1019,21 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
     def _adapt_interval(self, data: dict[str, Any]) -> None:
         """Choose when to poll next (adaptive polling only).
 
-        - For ADAPTIVE_BUSY_MINUTES after the car's smart-control state or E.ON's
-          plan changes (plugged in, unplugged, a new plan): every
+        - For ADAPTIVE_BUSY_MINUTES after the car's smart-control state, E.ON's
+          plan or the car itself changes (plugged in, unplugged, a new plan): every
           MIN_SCAN_INTERVAL minutes, so a new plan or a problem shows quickly.
         - Otherwise the scan interval. Never slower: the burst only starts once
           a poll sees the change, so polling less often while idle would delay
           a newly plugged-in car's plan.
         """
         now = dt_util.utcnow()
-        state = (_ev_device(data).get("status") or {}).get("currentState")
+        ev = _ev_device(data)
+        state = (ev.get("status") or {}).get("currentState")
         plan = tuple(
             (d.get("start"), d.get("end"))
             for d in data.get("flexPlannedDispatches") or []
         )
-        seen = (state, plan)
+        seen = (ev.get("id"), state, plan)
         if self._last_seen is not None and seen != self._last_seen:
             self._busy_until = now + timedelta(minutes=ADAPTIVE_BUSY_MINUTES)
         self._last_seen = seen
