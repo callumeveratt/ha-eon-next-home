@@ -142,25 +142,27 @@ class EonNextChargingHistoryCoordinator(
             update_interval=timedelta(minutes=HISTORY_SCAN_INTERVAL),
         )
         self._ev = ev
-        self._car = ev.shown_vehicle_id
 
     @callback
     def follow_car(self) -> None:
-        """Fetch again as soon as the EV entities move to another car.
+        """Show another car's sessions as soon as the EV entities move to it.
 
-        A listener on the EV coordinator. The sessions shown are one car's, so
-        the old car's go at once. The completed slots are the account's (E.ON
-        doesn't say which car they were for), so they stay.
+        A listener on the EV coordinator. Every car's sessions are fetched
+        together, so there's nothing to ask E.ON for.
         """
-        if (car := self._ev.shown_vehicle_id) != self._car:
-            self._car = car
-            if self.data:
-                self.data = {**self.data, "sessions": []}
-                self.async_update_listeners()
-            self.hass.async_create_task(self.async_request_refresh())
+        if not self.data:
+            return
+        sessions = self._shown_sessions(self.data["fleet_sessions"])
+        if sessions != self.data["sessions"]:
+            self.data = {**self.data, "sessions": sessions}
+            self.async_update_listeners()
+
+    def _shown_sessions(self, fleet: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The sessions of the car the EV entities show."""
+        car = self._ev.shown_vehicle_id
+        return next((c["sessions"] for c in fleet if c["id"] == car), [])
 
     async def _async_update_data(self) -> dict[str, Any]:
-        car = self._ev.shown_vehicle_id
         try:
             data = await self._ev.async_graphql_query(
                 QUERY_CHARGING_HISTORY, {"accountNumber": self._ev.account_number}
@@ -173,22 +175,17 @@ class EonNextChargingHistoryCoordinator(
                 (NO_DEVICE_ERROR, RATE_LIMIT_ERROR),
                 timedelta(minutes=HISTORY_SCAN_INTERVAL),
             )
-        if self._ev.shown_vehicle_id != car:
-            # Moved to another car meanwhile: follow_car has asked again
-            return self.data
         self._note_good_poll()
-        devices = data.get("devices") or []
+        # Each car's own sessions (the query already lists every car). A list
+        # with an "id" field, not a dict keyed by ID, so diagnostics redacts
+        # the car's device ID like everywhere else
+        fleet = [
+            {"id": d["id"], "sessions": parse_sessions({"devices": [d]})}
+            for d in data.get("devices") or []
+            if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
+        ]
         return {
-            "sessions": parse_sessions(
-                {"devices": [d for d in devices if d.get("id") == car]}
-            ),
+            "sessions": self._shown_sessions(fleet),
             "completed": parse_completed(data, dt_util.utcnow()),
-            # Each car's own sessions (the query already lists every car). A
-            # list with an "id" field, not a dict keyed by ID, so diagnostics
-            # redacts the car's device ID like everywhere else
-            "fleet_sessions": [
-                {"id": d["id"], "sessions": parse_sessions({"devices": [d]})}
-                for d in devices
-                if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
-            ],
+            "fleet_sessions": fleet,
         }

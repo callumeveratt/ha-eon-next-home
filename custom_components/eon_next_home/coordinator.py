@@ -673,9 +673,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         old_ev, new_ev = _ev_device(old), _ev_device(new)
         after = new.get("flexPlannedDispatches") or []
         if old and old_ev.get("id") != new_ev.get("id"):
-            plans = {
-                c.get("id"): c.get("plan") or [] for c in old.get("ev_fleet") or []
-            }
+            plans = {c.get("id"): c.get("plan") for c in old.get("ev_fleet") or []}
             self._announced_plan = plans.get(new_ev.get("id"))
             self._plan_emptied = False
         before = self._announced_plan
@@ -985,7 +983,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         Only reads: the car already followed reuses its dispatches, each other
         car gets one flexPlannedDispatches query unless E.ON can't reach it
         (away or unplugged), when it has no plan and isn't asked. A failed read
-        keeps that car's last plan.
+        keeps that car's last plan, or None if it has never been read.
         """
         previous = {
             car.get("id"): car for car in ((self.data or {}).get("ev_fleet") or [])
@@ -1012,7 +1010,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                     _LOGGER.debug(
                         "Plan for another car not read (%s); keeping last", err
                     )
-                    plan = (previous.get(car_id) or {}).get("plan") or []
+                    plan = (previous.get(car_id) or {}).get("plan")
             fleet.append({"id": car_id, "plan": plan})
         return fleet
 

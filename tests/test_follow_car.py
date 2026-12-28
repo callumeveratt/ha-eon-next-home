@@ -220,7 +220,8 @@ SLOT = {
         ([], [SLOT], 1),  # Planned by the time the entities moved to it
         ([SLOT], [SLOT], 0),  # The plan its own device showed already
         ([], [], 0),
-        (None, [SLOT], 0),  # A car not seen before
+        (None, [SLOT], 0),  # Its plan had never been read
+        ("unseen", [SLOT], 0),  # A car not seen before
     ],
 )
 async def test_a_plan_new_with_the_move_is_announced(
@@ -232,7 +233,7 @@ async def test_a_plan_new_with_the_move_is_announced(
         "devices": [TESLA, SKODA],
         "ev_fleet": [
             {"id": "T-3df0", "plan": []},
-            *([other] if held is not None else []),
+            *([other] if held != "unseen" else []),
         ],
     }
     coord._announced_plan = [{**SLOT, "end": "2099-01-01T03:00:00+00:00"}]
@@ -554,101 +555,54 @@ async def test_history_is_the_car_shown(hass, make_coord, shown, sessions) -> No
     } == {"S-409a": ["skoda"], "T-3df0": ["tesla"]}
 
 
-async def test_history_is_fetched_again_when_the_car_changes(hass, make_coord) -> None:
-    coord = make_coord()
-    coord.data = {"devices": [SKODA, TESLA]}
-    history = EonNextChargingHistoryCoordinator(hass, coord)
-    with patch.object(history, "async_request_refresh", AsyncMock()) as refresh:
-        history.follow_car()  # same car: nothing to do
-        await hass.async_block_till_done()
-        refresh.assert_not_awaited()
-
-        history.data = {
-            "sessions": [{"start": "skoda"}],
-            "completed": {"total_kwh": 3.0, "slots": []},
-        }
-        seen = []
-        history.async_add_listener(lambda: seen.append(history.data))
-        coord.data = {"devices": [TESLA, SKODA]}
-        history.follow_car()
-        # The Skoda's sessions are gone before the Tesla's are fetched; the
-        # account's completed slots stay
-        assert seen == [{"sessions": [], "completed": {"total_kwh": 3.0, "slots": []}}]
-        await hass.async_block_till_done()
-        refresh.assert_awaited_once_with()
-
-        history.follow_car()  # already fetched for this car
-        await hass.async_block_till_done()
-        refresh.assert_awaited_once_with()
-
-
-async def test_a_switch_before_any_history_has_nothing_to_drop(
-    hass, make_coord
-) -> None:
-    coord = make_coord()
-    history = EonNextChargingHistoryCoordinator(hass, coord)
-    coord.data = {"devices": [TESLA, SKODA]}
-    seen = []
-    history.async_add_listener(lambda: seen.append(history.data))
-    with patch.object(history, "async_request_refresh", AsyncMock()) as refresh:
-        history.follow_car()
-        await hass.async_block_till_done()
-    assert seen == []
-    assert history.data is None
-    refresh.assert_awaited_once_with()
-
-
-async def test_a_rate_limited_fetch_after_a_switch_keeps_no_old_sessions(
-    hass, make_coord
-) -> None:
-    coord = make_coord()
-    coord.data = {"devices": [SKODA, TESLA]}
-    history = EonNextChargingHistoryCoordinator(hass, coord)
-    history.data = {
-        "sessions": [{"start": "skoda"}],
-        "completed": {"total_kwh": 3.0, "slots": []},
-    }
-    coord.data = {"devices": [TESLA, SKODA]}
-    with patch.object(history, "async_request_refresh", AsyncMock()):
-        history.follow_car()
-        await hass.async_block_till_done()
-    history._note_good_poll()
-    with patch.object(
-        coord,
-        "async_graphql_query",
-        AsyncMock(side_effect=UpdateFailed(coord_mod.RATE_LIMIT_ERROR)),
-    ):
-        kept = await history._async_update_data()
-    assert kept == {"sessions": [], "completed": {"total_kwh": 3.0, "slots": []}}
-
-
-async def test_a_poll_with_no_car_keeps_the_sessions(hass, make_coord) -> None:
+async def test_the_sessions_move_with_the_entities(hass, make_coord) -> None:
     coord = _on(make_coord, "S-409a", SKODA, TESLA)
     history = EonNextChargingHistoryCoordinator(hass, coord)
-    with patch.object(history, "async_request_refresh", AsyncMock()) as refresh:
+    seen = []
+    history.async_add_listener(
+        lambda: seen.append([s["start"] for s in history.data["sessions"]])
+    )
+    history.follow_car()  # Nothing fetched yet
+    assert history.data is None
+
+    with _answers(coord, HISTORY) as query:
+        history.data = before = await history._async_update_data()
+        history.follow_car()  # The same car
         coord.data = {"devices": []}
+        history.follow_car()  # E.ON briefly has none
+        assert seen == []
+        coord.data = {"devices": [TESLA, SKODA]}
         history.follow_car()
-        coord.data = {"devices": [SKODA, TESLA]}
         history.follow_car()
-        await hass.async_block_till_done()
-    refresh.assert_not_awaited()
+    # At once, without asking E.ON again; everything else stays
+    assert seen == [["tesla"]]
+    query.assert_awaited_once()
+    assert {**history.data, "sessions": before["sessions"]} == before
 
 
-async def test_history_not_used_isnt_a_good_poll(hass, make_coord) -> None:
-    coord = make_coord()
-    coord.data = {"devices": [SKODA, TESLA]}
+async def test_history_fetched_during_a_move_is_the_new_cars(hass, make_coord) -> None:
+    coord = _on(make_coord, "S-409a", SKODA, TESLA)
     history = EonNextChargingHistoryCoordinator(hass, coord)
 
     async def answer(*_):
         coord.data = {"devices": [TESLA, SKODA]}
         return HISTORY
 
-    with (
-        patch.object(coord, "async_graphql_query", AsyncMock(side_effect=answer)),
-        patch.object(history, "_note_good_poll") as good,
-    ):
-        # The Skoda's, fetched as the entities moved to the Tesla
-        assert await history._async_update_data() is history.data
-        good.assert_not_called()
-        await history._async_update_data()
-        good.assert_called_once_with()
+    with patch.object(coord, "async_graphql_query", AsyncMock(side_effect=answer)):
+        data = await history._async_update_data()
+    assert [s["start"] for s in data["sessions"]] == ["tesla"]
+
+
+async def test_a_plan_never_read_isnt_taken_for_no_plan(hass, make_coord) -> None:
+    # The Skoda's plan can't be read on the first poll, then E.ON moves to it
+    coord = _on(make_coord, "T-3df0")
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    first = {"devices": [_tesla(MANAGED), _skoda()], "flexPlannedDispatches": []}
+    with _answers(coord, first, UpdateFailed("down")):
+        coord.data = await coord._async_update_data()
+    moved = {"devices": [_tesla(AWAY), _skoda(MANAGED)], "flexPlannedDispatches": []}
+    with _answers(coord, moved, {"flexPlannedDispatches": [SLOT]}):
+        coord.data = await coord._async_update_data()
+    await hass.async_block_till_done()
+    assert coord.device_id == "S-409a"
+    assert events == []
