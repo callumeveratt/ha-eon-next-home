@@ -610,6 +610,18 @@ async def test_a_car_added_since_the_last_fetch_is_asked_about_once(
     assert history.data["sessions"] == []
 
 
+async def test_an_added_cars_sessions_show_once_fetched(hass, make_coord) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA)
+    history = EonNextChargingHistoryCoordinator(hass, coord)
+    with _answers(coord, {"devices": [_sessions("T-3df0", "tesla")]}, HISTORY):
+        history.data = await history._async_update_data()
+        coord.data = {"devices": [SKODA, TESLA]}
+        history.follow_car()
+        await hass.async_block_till_done()
+    assert [s["start"] for s in history.data["sessions"]] == ["skoda"]
+    await history.async_shutdown()
+
+
 async def test_history_fetched_during_a_move_is_the_new_cars(hass, make_coord) -> None:
     coord = _on(make_coord, "S-409a", SKODA, TESLA)
     history = EonNextChargingHistoryCoordinator(hass, coord)

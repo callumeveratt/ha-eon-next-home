@@ -142,7 +142,7 @@ class EonNextChargingHistoryCoordinator(
             update_interval=timedelta(minutes=HISTORY_SCAN_INTERVAL),
         )
         self._ev = ev
-        self._asked_for: str | None = None  # Car not in the history last fetched
+        self._asked_for: str | None = None  # Last car fetched again for
 
     @callback
     def follow_car(self) -> None:
@@ -154,13 +154,13 @@ class EonNextChargingHistoryCoordinator(
         if not self.data:
             return
         car, fleet = self._ev.shown_vehicle_id, self.data["fleet_sessions"]
-        if car != self._asked_for and all(c["id"] != car for c in fleet):
-            self._asked_for = car
-            self.hass.async_create_task(self.async_request_refresh())
         sessions = self._shown_sessions(fleet)
         if sessions != self.data["sessions"]:
             self.data = {**self.data, "sessions": sessions}
             self.async_update_listeners()
+        if car != self._asked_for and all(c["id"] != car for c in fleet):
+            self._asked_for = car
+            self.hass.async_create_task(self.async_request_refresh())
 
     def _shown_sessions(self, fleet: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """The sessions of the car the EV entities show."""
