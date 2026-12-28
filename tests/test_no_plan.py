@@ -510,7 +510,7 @@ def _as_car(data, car_id):
 
 def test_another_cars_wait_starts_afresh() -> None:
     # The first car waited 20 minutes; the EV entities then move to another
-    # car (pinned with Vehicle Choice) that is also waiting: its wait starts now
+    # car that is also waiting: its wait starts now
     sensor = _sensor(_data())
     _update(sensor, _data(), NOW)
     _update(sensor, _data(), NOW + timedelta(minutes=20))

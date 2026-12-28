@@ -13,7 +13,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
+from pytest_homeassistant_custom_component.common import async_capture_events
 from test_auth_and_coordinator import (  # noqa: F401
     ACCOUNT,
     BASE_DATA,
@@ -28,6 +30,7 @@ from custom_components.eon_next_home.const import (
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     DOMAIN,
+    EVENT_PLAN_CHANGED,
     QUERY_DEVICE_PREFERENCES,
     QUERY_DISPATCHES,
 )
@@ -201,6 +204,75 @@ async def test_the_car_is_kept_through_an_answer_with_no_car(make_coord) -> None
 
 def test_the_preferences_read_asks_for_each_cars_state() -> None:
     assert "status { currentState }" in QUERY_DEVICE_PREFERENCES
+
+
+SLOT = {
+    "start": "2099-01-01T01:00:00+00:00",
+    "end": "2099-01-01T02:00:00+00:00",
+    "type": "SMART",
+    "energyAddedKwh": "-7.0",
+}
+
+
+@pytest.mark.parametrize(
+    "held, now, fired",
+    [
+        ([], [SLOT], 1),  # Planned by the time the entities moved to it
+        ([SLOT], [SLOT], 0),  # The plan its own device showed already
+        ([], [], 0),
+        (None, [SLOT], 0),  # A car not seen before
+    ],
+)
+async def test_a_plan_new_with_the_move_is_announced(
+    hass, make_coord, held, now, fired
+) -> None:
+    coord = _on(make_coord, "T-3df0")
+    other = {"id": "S-409a", "plan": held}
+    old = {
+        "devices": [TESLA, SKODA],
+        "ev_fleet": [
+            {"id": "T-3df0", "plan": []},
+            *([other] if held is not None else []),
+        ],
+    }
+    coord._announced_plan = [{**SLOT, "end": "2099-01-01T03:00:00+00:00"}]
+    coord._plan_emptied = True
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    coord._note_plan_change(old, {"devices": [SKODA], "flexPlannedDispatches": now})
+    await hass.async_block_till_done()
+    assert len(events) == fired
+    if fired:
+        assert events[0].data["device_id"] == "S-409a"
+        assert events[0].data["previous_slots"] == []
+
+
+async def test_a_plan_emptied_with_the_move_waits_for_the_next_poll(
+    hass, make_coord
+) -> None:
+    coord = _on(make_coord, "T-3df0")
+    coord._plan_emptied = True  # The Tesla's, which says nothing of the Skoda's
+    old = {"devices": [TESLA], "ev_fleet": [{"id": "S-409a", "plan": [SLOT]}]}
+    new = {"devices": [SKODA], "flexPlannedDispatches": []}
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    coord._note_plan_change(old, new)
+    await hass.async_block_till_done()
+    assert events == []
+    coord._note_plan_change(new, new)
+    await hass.async_block_till_done()
+    assert len(events) == 1
+
+
+async def test_a_link_problem_stays_when_the_entities_move_on(hass, make_coord) -> None:
+    coord = _on(make_coord, "S-409a")
+    issue_id = coord_mod.vehicle_link_issue_id(coord._entry.entry_id)
+    registry = ir.async_get(hass)
+    coord._update_vehicle_link_issue(
+        {"devices": [_skoda(MANAGED), _tesla("LOST_CONNECTION")]}
+    )
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue.translation_placeholders["vehicle"] == "Tesla Model 3"
+    coord._update_vehicle_link_issue({"devices": [_skoda(MANAGED), _tesla()]})
+    assert registry.async_get_issue(DOMAIN, issue_id) is None
 
 
 # ── Actions go to the car E.ON is on, and stay on it ────────────────────────
@@ -416,7 +488,7 @@ async def test_a_switch_during_the_wait_is_still_reported(make_coord, polled) ->
 @pytest.mark.parametrize(
     "registered, cars, expected",
     [
-        ("Tesla Model 3", [SKODA, TESLA], "Tesla Model 3"),  # Automatic moved on
+        ("Tesla Model 3", [SKODA, TESLA], "Tesla Model 3"),  # the entities moved on
         ("Tesla Model 3", [SKODA], "Skoda Enyaq"),  # that car has gone
         (None, [SKODA, TESLA], "Skoda Enyaq"),  # not set up before
         (None, [{**SKODA, "name": None}], "E.ON Next EV"),

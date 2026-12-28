@@ -662,8 +662,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
     ) -> None:
         """Fire plan_changed when E.ON's planned slots for the same car have changed.
 
-        Nothing on the first poll (nothing to compare with) or when the car
-        changes. Slots are compared by start, end and type, not kWh, which E.ON
+        Nothing on the first poll (nothing to compare with). When the entities
+        have moved to another car, it's compared with that car's own last plan.
+        Slots are compared by start, end and type, not kWh, which E.ON
         recalculates as the car's charge updates, and slots that have finished
         are left out: E.ON drops them from its plan as they end. A plan that
         is suddenly empty is only announced if the next poll finds it empty
@@ -671,8 +672,14 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """
         old_ev, new_ev = _ev_device(old), _ev_device(new)
         after = new.get("flexPlannedDispatches") or []
+        if old and old_ev.get("id") != new_ev.get("id"):
+            plans = {
+                c.get("id"): c.get("plan") or [] for c in old.get("ev_fleet") or []
+            }
+            self._announced_plan = plans.get(new_ev.get("id"))
+            self._plan_emptied = False
         before = self._announced_plan
-        if before is None or not old or old_ev.get("id") != new_ev.get("id"):
+        if before is None or not old:
             self._announced_plan, self._plan_emptied = after, False
             return
         now = dt_util.utcnow()
@@ -1110,12 +1117,19 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             )
 
     def _update_vehicle_link_issue(self, data: dict[str, Any]) -> None:
-        """Raise a repair when E.ON reports a problem with its link to the car.
+        """Raise a repair when E.ON reports a problem with its link to a car.
 
         Cleared again as soon as the alerts and the broken state are gone.
         """
-        ev = _ev_device(data)
-        problem = vehicle_link_problem(ev)
+        # Any car's: the entities can move on from the one with the problem
+        ev, problem = next(
+            (
+                (car, found)
+                for car in (_ev_device(data), *fleet_cars(data))
+                if (found := vehicle_link_problem(car))
+            ),
+            ({}, None),
+        )
         issue_id = vehicle_link_issue_id(self._entry.entry_id)
         if problem:
             ir.async_create_issue(

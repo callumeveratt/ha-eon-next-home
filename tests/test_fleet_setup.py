@@ -48,6 +48,7 @@ class _KrakenCars(FakeKraken):
         super().__init__()
         self.cars = list(cars)
         self.plans: dict[str, list] = {}
+        self.history_reads = 0
 
     async def query(self, _self, query, variables=None):
         if "GetEVData" in query or "GetDevicePreferences" in query:
@@ -55,6 +56,7 @@ class _KrakenCars(FakeKraken):
         if "GetDispatches" in query:
             return {"flexPlannedDispatches": self.plans.get(variables["deviceId"], [])}
         if "ChargingHistory" in query:
+            self.history_reads += 1
             return {}
         return await super().query(_self, query, variables)
 
@@ -326,3 +328,19 @@ async def test_car_charging_now_changes_when_a_slot_starts_and_ends(
     await hass.async_block_till_done()
     assert hass.states.get(now_id).state == "none"
     assert DOMAIN in hass.config.components
+
+
+async def test_the_entities_and_history_move_to_the_car_being_charged(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    fake = _KrakenCars(_car("CAR1", "Skoda", "Enyaq"), _car("CAR2", "CUPRA", "Raval"))
+    entry = await _start(hass, fake)
+    assert entry.runtime_data.ev.ev_device_id == "CAR1"
+    reads = fake.history_reads
+    await _poll(hass, entry, fake)
+    assert fake.history_reads == reads  # The same car: nothing to fetch again
+
+    fake.cars[1]["status"]["currentState"] = "SMART_CONTROL_IN_PROGRESS"
+    await _poll(hass, entry, fake)
+    assert entry.runtime_data.ev.ev_device_id == "CAR2"
+    assert fake.history_reads == reads + 1
