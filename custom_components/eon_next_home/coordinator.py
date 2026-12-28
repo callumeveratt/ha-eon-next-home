@@ -674,8 +674,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         after = new.get("flexPlannedDispatches") or []
         if old and old_ev.get("id") != new_ev.get("id"):
             plans = {c.get("id"): c.get("plan") for c in old.get("ev_fleet") or []}
-            self._announced_plan = plans.get(new_ev.get("id"))
-            self._plan_emptied = False
+            self._announced_plan, self._plan_emptied = (
+                plans.get(new_ev.get("id")),
+                False,
+            )
         before = self._announced_plan
         if before is None or not old:
             self._announced_plan, self._plan_emptied = after, False
@@ -1123,8 +1125,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         ev, problem = next(
             (
                 (car, found)
-                for car in (_ev_device(data), *fleet_cars(data))
-                if (found := vehicle_link_problem(car))
+                for car in data.get("devices") or []
+                if car.get("deviceType") == "ELECTRIC_VEHICLES"
+                and (found := vehicle_link_problem(car))
             ),
             ({}, None),
         )

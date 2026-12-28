@@ -272,6 +272,19 @@ async def test_a_link_problem_stays_when_the_entities_move_on(hass, make_coord) 
     )
     issue = registry.async_get_issue(DOMAIN, issue_id)
     assert issue.translation_placeholders["vehicle"] == "Tesla Model 3"
+    # The one shown first, if both have one; a charger's isn't a car's
+    charger = {**_tesla("LOST_CONNECTION"), "deviceType": "CP", "name": "Charger"}
+    coord._update_vehicle_link_issue(
+        {
+            "devices": [
+                charger,
+                _skoda("LOST_CONNECTION"),
+                _tesla("LOST_CONNECTION"),
+            ]
+        }
+    )
+    issue = registry.async_get_issue(DOMAIN, issue_id)
+    assert issue.translation_placeholders["vehicle"] == "Skoda Enyaq"
     coord._update_vehicle_link_issue({"devices": [_skoda(MANAGED), _tesla()]})
     assert registry.async_get_issue(DOMAIN, issue_id) is None
 
@@ -580,6 +593,23 @@ async def test_the_sessions_move_with_the_entities(hass, make_coord) -> None:
     assert {**history.data, "sessions": before["sessions"]} == before
 
 
+async def test_a_car_added_since_the_last_fetch_is_asked_about_once(
+    hass, make_coord
+) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA)
+    history = EonNextChargingHistoryCoordinator(hass, coord)
+    with _answers(coord, {"devices": [_sessions("T-3df0", "tesla")]}):
+        history.data = await history._async_update_data()
+    with patch.object(history, "async_request_refresh", AsyncMock()) as refresh:
+        history.follow_car()
+        coord.data = {"devices": [SKODA, TESLA]}
+        history.follow_car()
+        history.follow_car()  # Still not there: left to the next poll
+        await hass.async_block_till_done()
+    refresh.assert_awaited_once_with()
+    assert history.data["sessions"] == []
+
+
 async def test_history_fetched_during_a_move_is_the_new_cars(hass, make_coord) -> None:
     coord = _on(make_coord, "S-409a", SKODA, TESLA)
     history = EonNextChargingHistoryCoordinator(hass, coord)
@@ -606,3 +636,11 @@ async def test_a_plan_never_read_isnt_taken_for_no_plan(hass, make_coord) -> Non
     await hass.async_block_till_done()
     assert coord.device_id == "S-409a"
     assert events == []
+
+
+def test_a_car_no_longer_listed_is_said_so() -> None:
+    with pytest.raises(
+        ServiceValidationError,
+        match=r"^E\.ON Next no longer lists this car; nothing was changed$",
+    ):
+        coord_mod._listed_car({"devices": [SKODA]}, "T-3df0")
