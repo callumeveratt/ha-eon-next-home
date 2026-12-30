@@ -8,10 +8,15 @@ one it's charging.
 from __future__ import annotations
 
 from datetime import time as dt_time
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
+import aiohttp
 import pytest
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import (
+    ConfigEntryAuthFailed,
+    HomeAssistantError,
+    ServiceValidationError,
+)
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import UpdateFailed
@@ -697,7 +702,7 @@ def _paused(car, state="SMART_CONTROL_OFF", suspended=True):
 
 def _pause(coord, car):
     """Paused from the switch, and since reported by E.ON."""
-    coord.restore_pause(car)
+    coord.set_pause(car, 0.0)
 
 
 def _resumed(mutate):
@@ -742,7 +747,7 @@ async def test_turning_on_leaves_a_car_its_own_switch_turned_off(
 ) -> None:
     # The Skoda, shown, was turned off with its own switch; the Tesla by this one
     coord = _on(make_coord, "S-409a", SKODA, TESLA)
-    coord.restore_pause("T-3df0")
+    coord.set_pause("T-3df0", 0.0)
     switch, mutate = await _switch(
         coord, True, {"devices": [_paused(SKODA), _paused(TESLA)]}
     )
@@ -873,7 +878,7 @@ async def test_a_refused_pause_isnt_remembered(make_coord, error, kept) -> None:
         await _switch(coord, False, {"devices": [TESLA]}, error=error)
     assert coord.paused_vehicles == ({"T-3df0"} if kept else frozenset())
     # One already remembered is kept either way
-    coord.restore_pause("T-3df0")
+    coord.set_pause("T-3df0", 0.0)
     with pytest.raises(HomeAssistantError):
         await _switch(coord, False, {"devices": [TESLA]}, error=error)
     assert coord.paused_vehicles == {"T-3df0"}
@@ -946,3 +951,65 @@ async def test_a_resume_that_cant_read_the_cars_says_so(make_coord) -> None:
         await switch.async_turn_on()
     mutate.assert_not_awaited()
     assert coord.paused_vehicles == {"T-3df0"}
+
+
+async def test_a_new_pause_survives_a_restart(make_coord, freezer) -> None:
+    coord = _on(make_coord, "T-3df0")
+    with coord.pausing("T-3df0"):
+        pass
+    restarted = make_coord(entry=coord._entry)
+    await _poll(restarted, TESLA, SKODA)
+    assert restarted.paused_vehicles == {"T-3df0"}
+
+
+@pytest.mark.parametrize("error", [coord_mod.GraphQLError("no"), None])
+async def test_a_refused_pause_leaves_the_wait_as_it_was(make_coord, error) -> None:
+    coord = _on(make_coord, "T-3df0")
+    with coord.pausing("T-3df0"):
+        pass
+    record = coord.pause_record("T-3df0")
+    with pytest.raises(HomeAssistantError):
+        await _switch(
+            coord,
+            False,
+            {"devices": [TESLA]},
+            error=error or coord_mod.NotSentError("paused"),
+        )
+    assert coord.pause_record("T-3df0") == record
+
+
+def _status(status):
+    return aiohttp.ClientResponseError(Mock(), (), status=status, message="x")
+
+
+@pytest.mark.parametrize(
+    "error, cause, certain",
+    [
+        (coord_mod.TokenRefreshError("t"), None, True),
+        (ConfigEntryAuthFailed("key"), None, True),
+        (UpdateFailed("429"), _status(429), True),
+        (UpdateFailed("403"), _status(403), True),
+        (UpdateFailed("down"), aiohttp.ClientConnectorError(Mock(), OSError()), True),
+        (UpdateFailed("408"), _status(408), False),
+        (UpdateFailed("500"), _status(500), False),
+        (UpdateFailed("lost"), aiohttp.ServerDisconnectedError(), False),
+        (UpdateFailed("slow"), TimeoutError(), False),
+    ],
+)
+def test_which_failures_certainly_changed_nothing(error, cause, certain) -> None:
+    error.__cause__ = cause
+    assert coord_mod.not_applied(error) is certain
+    assert coord_mod.not_applied(None) is False
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [aiohttp.ClientConnectionError("reset"), aiohttp.ClientPayloadError("cut")],
+)
+async def test_any_dropped_token_refresh_is_a_token_error(make_coord, failure) -> None:
+    coord = _on(make_coord, "T-3df0")
+    with (
+        patch.object(coord_mod, "async_obtain_token", AsyncMock(side_effect=failure)),
+        pytest.raises(coord_mod.TokenRefreshError),
+    ):
+        await coord._do_token_refresh()

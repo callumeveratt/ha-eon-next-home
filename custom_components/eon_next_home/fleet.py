@@ -36,11 +36,11 @@ from .const import (
     MUTATION_SMART_CONTROL,
 )
 from .coordinator import (
-    NOT_APPLIED_ERRORS,
     EonNextEVCoordinator,
     _schedules_of,
     describe_preferences,
     fleet_cars,
+    not_applied,
 )
 from .energy import EonNextConfigEntry, offer
 
@@ -291,15 +291,15 @@ class FleetSmartCharging(_FleetSwitch):
     async def async_turn_off(self, **kwargs: Any) -> None:
         # Before sending: E.ON may make the change and the answer be lost, and
         # the account's switch mustn't then resume this car
-        paused = self._car_id in self.coordinator.paused_vehicles
+        record = self.coordinator.pause_record(self._car_id)
         self.coordinator.forget_pause(self._car_id)
         try:
             await self._mutate(
                 MUTATION_SMART_CONTROL, "SUSPEND", False, "suspend smart charging"
             )
         except HomeAssistantError as err:
-            if paused and isinstance(err.__cause__, NOT_APPLIED_ERRORS):
-                self.coordinator.restore_pause(self._car_id)
+            if record is not None and not_applied(err.__cause__):
+                self.coordinator.set_pause(self._car_id, record)
             raise
 
 

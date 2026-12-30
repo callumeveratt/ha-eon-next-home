@@ -1,4 +1,4 @@
-"""Tests for the config-entry migrations: device naming (1.2), paused cars (1.3).
+"""Tests for the 1.2 config-entry migration (device naming).
 
 Entries made before minor version 2 keep a device named after the car E.ON is
 linked to, so nothing of the user's is renamed; new entries use "E.ON Next".
@@ -14,12 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 import custom_components.eon_next_home as integration
 from custom_components.eon_next_home.config_flow import EonNextHomeConfigFlow
-from custom_components.eon_next_home.const import (
-    CONF_DEVICE_ID,
-    CONF_NAME_DEVICE_AFTER_VEHICLE,
-    CONF_PAUSED_VEHICLES,
-    DOMAIN,
-)
+from custom_components.eon_next_home.const import CONF_NAME_DEVICE_AFTER_VEHICLE, DOMAIN
 
 DATA = {"account_number": "A-1", "api_key": "sk_live_test"}
 
@@ -43,30 +38,27 @@ async def test_entries_from_before_keep_the_car_name(hass, caplog) -> None:
         r.getMessage()
         for r in caplog.records
         if r.name == "custom_components.eon_next_home"
-    ] == [
-        f"Migrated E.ON Next entry {entry.entry_id} to version 1.2",
-        f"Migrated E.ON Next entry {entry.entry_id} to version 1.3",
-    ]
-    assert entry.minor_version == 3
+    ] == [f"Migrated E.ON Next entry {entry.entry_id} to version 1.2"]
+    assert entry.minor_version == 2
     assert entry.version == 1
     assert entry.data == {**DATA, CONF_NAME_DEVICE_AFTER_VEHICLE: True}
 
 
 async def test_current_entries_are_left_alone(hass, caplog) -> None:
-    entry = _entry(hass, minor_version=3)
+    entry = _entry(hass, minor_version=2)
     with caplog.at_level("DEBUG", logger="custom_components.eon_next_home"):
         assert await integration.async_migrate_entry(hass, entry) is True
     assert not [
         r for r in caplog.records if r.name == "custom_components.eon_next_home"
     ]
-    assert entry.minor_version == 3
+    assert entry.minor_version == 2
     assert entry.data == DATA
 
 
 async def test_a_later_minor_version_is_left_alone(hass) -> None:
-    entry = _entry(hass, minor_version=4)
+    entry = _entry(hass, minor_version=3)
     assert await integration.async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 4
+    assert entry.minor_version == 3
     assert entry.data == DATA
 
 
@@ -77,18 +69,10 @@ async def test_an_entry_from_a_newer_major_version_is_refused(hass, version) -> 
     assert entry.data == DATA
 
 
-async def test_the_car_shown_before_is_taken_as_maybe_paused(hass) -> None:
-    data = {**DATA, CONF_DEVICE_ID: "D"}
-    entry = _entry(hass, minor_version=2, data=data)
-    assert await integration.async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 3
-    assert entry.data == {**data, CONF_PAUSED_VEHICLES: ["D"]}
-
-
-def test_new_entries_are_made_at_1_3() -> None:
+def test_new_entries_are_made_at_1_2() -> None:
     assert (EonNextHomeConfigFlow.VERSION, EonNextHomeConfigFlow.MINOR_VERSION) == (
         1,
-        3,
+        2,
     )
 
 

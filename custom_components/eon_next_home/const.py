@@ -13,6 +13,8 @@ CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
 # Cars the account's Smart Charging switch suspended and hasn't resumed
 CONF_PAUSED_VEHICLES = "paused_vehicle_ids"
+# Of those, the ones E.ON hasn't reported yet: until when to wait for it to
+CONF_UNCONFIRMED_PAUSES = "unconfirmed_pauses"
 # How long a new pause is kept while E.ON hasn't yet reported it
 PAUSE_CONFIRM_SECONDS = 15 * 60
 # Set on entries made before 1.6 (by the minor-version migration): the device

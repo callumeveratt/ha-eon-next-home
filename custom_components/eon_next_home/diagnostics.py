@@ -20,6 +20,7 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_PAUSED_VEHICLES,
     CONF_TOKEN,
+    CONF_UNCONFIRMED_PAUSES,
 )
 from .energy import EonNextConfigEntry, EonNextData
 
@@ -27,6 +28,7 @@ from .energy import EonNextConfigEntry, EonNextData
 # the car's name (it can be one the person chose). The make, model and battery
 # size stay: they're what's useful when something doesn't work.
 TO_REDACT = {
+    CONF_UNCONFIRMED_PAUSES,
     CONF_PAUSED_VEHICLES,
     CONF_API_KEY,
     CONF_TOKEN,

@@ -1859,7 +1859,7 @@ async def test_setting_up_an_older_entry_keeps_the_device_named_after_the_car(
     assert entry.minor_version == 1
     # An account with an EV: only then is there a device to name
     assert await _set_up(hass, entry, _KrakenEV())
-    assert entry.minor_version == 3
+    assert entry.minor_version == 2
     assert entry.data["name_device_after_vehicle"] is True
     # Through the entry's own devices: async_get_device is deprecated (and
     # raises in tests) on newer Home Assistant

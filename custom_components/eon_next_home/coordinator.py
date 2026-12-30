@@ -44,6 +44,7 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
+    CONF_UNCONFIRMED_PAUSES,
     DEFAULT_READY_BY,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_TARGET_SOC,
@@ -191,9 +192,25 @@ class TokenRefreshError(UpdateFailed):
     """
 
 
-# Failures that mean E.ON didn't make a change: it refused it, or it wasn't sent.
-# A lost answer isn't one.
-NOT_APPLIED_ERRORS = (GraphQLError, TokenRefreshError, NotSentError)
+def not_applied(err: BaseException | None) -> bool:
+    """Whether a failed change certainly wasn't made: refused, or never sent.
+
+    A lost answer (a timeout, a dropped connection, a server error) isn't
+    certain either way. Anything that fails getting a token is before the change.
+    """
+    if isinstance(
+        err, (GraphQLError, TokenRefreshError, NotSentError, ConfigEntryAuthFailed)
+    ):
+        return True
+    cause = err.__cause__ if err else None
+    if isinstance(cause, aiohttp.ClientConnectorError):
+        return True
+    # E.ON or its CDN turning it away, rate limits included. Not 408, a timeout
+    return (
+        isinstance(cause, aiohttp.ClientResponseError)
+        and 400 <= cause.status < 500
+        and cause.status != 408
+    )
 
 
 class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]):
@@ -238,8 +255,6 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # one may not show it yet, so it mustn't forget the car
         self._pause_version = 0
         self._pausing = 0
-        # Pauses E.ON hasn't reported yet, and until when to wait for it to
-        self._unconfirmed_pauses: dict[str, float] = {}
         # Writes read E.ON's values, change one or both and send them back, so
         # two overlapping writes would each send back the other's stale value.
         # One at a time, from the fresh read to the read-back.
@@ -325,23 +340,46 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """
         return frozenset(self._entry.data.get(CONF_PAUSED_VEHICLES, ()))
 
+    def pause_record(self, device_id: str) -> float | None:
+        """What's remembered of this car's pause, to put back with set_pause.
+
+        None if it isn't paused by the switch, 0 once E.ON has reported the
+        pause, otherwise until when to wait for it to.
+        """
+        if device_id not in self.paused_vehicles:
+            return None
+        return self._entry.data.get(CONF_UNCONFIRMED_PAUSES, {}).get(device_id, 0.0)
+
+    def set_pause(self, device_id: str, record: float | None) -> None:
+        """Remember (or, with None, forget) this car's pause, kept with the entry."""
+        waiting = dict(self._entry.data.get(CONF_UNCONFIRMED_PAUSES, {}))
+        waiting.pop(device_id, None)
+        if record:
+            waiting[device_id] = record
+        paused = self.paused_vehicles - {device_id}
+        if record is not None:
+            paused |= {device_id}
+        data = {**self._entry.data, CONF_PAUSED_VEHICLES: sorted(paused)}
+        data[CONF_UNCONFIRMED_PAUSES] = waiting
+        self.hass.config_entries.async_update_entry(self._entry, data=data)
+
     @contextmanager
     def pausing(self, device_id: str) -> Iterator[None]:
         """Note that the Smart Charging switch is suspending this car.
 
         Held while the request is out. The car stays remembered if the answer
-        is lost, as E.ON may have made the change, but not if it was refused.
+        is lost, as E.ON may have made the change; if it certainly didn't, what
+        was remembered before is put back.
         """
-        already = device_id in self.paused_vehicles
-        self._store_paused(self.paused_vehicles | {device_id})
-        self._unconfirmed_pauses[device_id] = time.monotonic() + PAUSE_CONFIRM_SECONDS
+        before = self.pause_record(device_id)
+        self.set_pause(device_id, time.time() + PAUSE_CONFIRM_SECONDS)
         self._pause_version += 1
         self._pausing += 1
         try:
             yield
-        except NOT_APPLIED_ERRORS:
-            if not already:
-                self.forget_pause(device_id)
+        except Exception as err:
+            if not_applied(err):
+                self.set_pause(device_id, before)
             raise
         finally:
             self._pause_version += 1
@@ -349,12 +387,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
     def forget_pause(self, device_id: str) -> None:
         """This car has been resumed, or its own switch has taken it over."""
-        self._unconfirmed_pauses.pop(device_id, None)
-        self._store_paused(self.paused_vehicles - {device_id})
-
-    def restore_pause(self, device_id: str) -> None:
-        """Put back a car forgotten for a change E.ON then refused."""
-        self._store_paused(self.paused_vehicles | {device_id})
+        if device_id in self.paused_vehicles:
+            self.set_pause(device_id, None)
 
     def _forget_resumed(self, data: dict[str, Any]) -> None:
         """Forget cars E.ON no longer reports as suspended (resumed elsewhere).
@@ -362,24 +396,15 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         E.ON may be slow to report a new pause, so one it hasn't shown yet is
         kept for PAUSE_CONFIRM_SECONDS.
         """
-        resumed = set()
         for car in data.get("devices") or []:
             car_id = car.get("id")
+            if (record := self.pause_record(car_id)) is None:
+                continue
             suspended = (car.get("status") or {}).get("isSuspended")
-            if suspended is True:
-                self._unconfirmed_pauses.pop(car_id, None)
-            elif (
-                suspended is False
-                and time.monotonic() >= self._unconfirmed_pauses.get(car_id, 0.0)
-            ):
-                resumed.add(car_id)
-        self._store_paused(self.paused_vehicles - resumed)
-
-    def _store_paused(self, paused: frozenset[str]) -> None:
-        if paused == self.paused_vehicles:
-            return
-        data = {**self._entry.data, CONF_PAUSED_VEHICLES: sorted(paused)}
-        self.hass.config_entries.async_update_entry(self._entry, data=data)
+            if suspended is True and record:
+                self.set_pause(car_id, 0.0)
+            elif suspended is False and time.time() >= record:
+                self.set_pause(car_id, None)
 
     async def async_vehicles_to_resume(self) -> list[str]:
         """The cars the switch paused that turning it on should resume.
@@ -398,7 +423,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         if not cars:
             return []
         self._forget_resumed(listed)
-        self._store_paused(self.paused_vehicles & cars)
+        for gone in self.paused_vehicles - cars:
+            self.set_pause(gone, None)
         return sorted(self.paused_vehicles)
 
     async def async_set_preferences(
@@ -1295,7 +1321,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 f"E.ON Next rejected the API key: {err}"
             ) from err
         except aiohttp.ClientConnectionError as err:
-            raise UpdateFailed(
+            raise TokenRefreshError(
                 f"Token refresh failed — connection error: {err}"
             ) from err
         except TimeoutError as err:
@@ -1308,6 +1334,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 f"Token refresh failed — E.ON Next API error {err.status}: "
                 f"{err.message}"
             ) from err
+        except aiohttp.ClientError as err:
+            raise TokenRefreshError(f"Token refresh failed: {err}") from err
 
         self._token = token
         self._token_expiry = expiry

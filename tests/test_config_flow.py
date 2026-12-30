@@ -23,6 +23,7 @@ from custom_components.eon_next_home.const import (
     CONF_STATISTICS_VERSION,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
+    CONF_UNCONFIRMED_PAUSES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -215,9 +216,10 @@ async def test_reauth_replaces_the_credentials(hass) -> None:
 
 
 async def test_reauth_keeps_the_paused_cars(hass) -> None:
-    entry = _entry(hass, **{CONF_PAUSED_VEHICLES: ["D"]})
+    kept = {CONF_PAUSED_VEHICLES: ["D"], CONF_UNCONFIRMED_PAUSES: {"D": 5.0}}
+    entry = _entry(hass, **kept)
     await _reauth(hass, entry, {CONF_API_KEY: "sk_live_new"})
-    assert entry.data[CONF_PAUSED_VEHICLES] == ["D"]
+    assert {key: entry.data[key] for key in kept} == kept
 
 
 async def test_reauth_keeps_the_car_named_device_flag(hass) -> None:
