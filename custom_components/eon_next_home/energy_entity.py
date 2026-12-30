@@ -116,6 +116,75 @@ def smart_slots(
     return sorted(slots)
 
 
+def _span(start: Any, end: Any) -> tuple[datetime, datetime] | None:
+    """(start, end) from two timestamps, or None if either can't be placed.
+
+    Both must be strings with a UTC offset, and the span mustn't be empty or
+    reversed. Anything else (a number, an impossible date) is skipped rather
+    than stopping the entities that read it.
+    """
+    if not isinstance(start, str) or not isinstance(end, str):
+        return None
+    try:
+        begins, ends = dt_util.parse_datetime(start), dt_util.parse_datetime(end)
+    except ValueError:
+        return None
+    if not begins or not ends or not begins.tzinfo or not ends.tzinfo:
+        return None
+    return (begins, ends) if begins < ends else None
+
+
+def _merged(spans: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Spans sorted, with overlapping and back-to-back ones joined."""
+    out: list[tuple[datetime, datetime]] = []
+    for start, end in sorted(spans):
+        if out and start <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], end))
+        else:
+            out.append((start, end))
+    return out
+
+
+def household_slots(ev_data: dict[str, Any] | None) -> list[tuple[datetime, datetime]]:
+    """Every car's smart-charging slots as (start, end), joined where they meet.
+
+    On Next Drive Smart, E.ON bills the whole home at the off-peak rate while
+    any car on the account has a smart slot running, so the home's cheap
+    stretches are the union of every car's (ev_fleet). Boost and test slots
+    are left out (billed at the normal rate), as are the slots of a car whose
+    smart charging is suspended, and those of a plan that couldn't be read
+    again and is now too old to trust ("stale", see _async_fleet). With no
+    ev_fleet, the followed car's slots, as smart_slots.
+    """
+    data = ev_data or {}
+    fleet = data.get("ev_fleet")
+    if not fleet:
+        return _merged(smart_slots(data))
+    suspended = {
+        d.get("id")
+        for d in data.get("devices") or []
+        if (d.get("status") or {}).get("isSuspended")
+    }
+    # One plan per car: the last listed, as fleet_cars reads them
+    plans = {
+        car.get("id"): car
+        for car in fleet
+        if isinstance(car, dict) and car.get("id") not in suspended
+    }
+    spans = []
+    for car in plans.values():
+        if car.get("stale"):
+            continue
+        plan = car.get("plan")
+        for d in plan if isinstance(plan, list) else []:
+            if not isinstance(d, dict) or d.get("type") != "SMART":
+                continue
+            span = _span(d.get("start"), d.get("end"))
+            if span:
+                spans.append(span)
+    return _merged(spans)
+
+
 class EonNextCheapRateEntity(EonNextTariffEntity):
     """An electricity tariff entity that also knows about smart-charging slots.
 
@@ -152,10 +221,14 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
         if rate is not None and rate <= tariff.off_peak_rate:
             return "off_peak"
         if self._ev.last_update_success and any(
-            start <= now < end for start, end in smart_slots(self._ev.data)
+            start <= now < end for start, end in self._cheap_spans()
         ):
             return "smart_charge_slot"
         return None
+
+    def _cheap_spans(self) -> list[tuple[datetime, datetime]]:
+        """The smart slots that make the home cheap: every car's (household_slots)."""
+        return household_slots(self._ev.data)
 
     def cheap_periods(self) -> list[tuple[datetime, datetime]]:
         """The current and coming unbroken stretches at the off-peak rate.
@@ -174,7 +247,7 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
         now = dt_util.utcnow()
         spans = [(w.start, w.end) for w in tariff.windows if w.rate <= off_peak]
         if self._ev.last_update_success:
-            spans += smart_slots(self._ev.data)
+            spans += self._cheap_spans()
         # Not past the end of the agreement: the rate after it isn't known
         ends = tariff.ends
         spans = [
@@ -184,13 +257,7 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
         ]
         # A slot with no length (or one ending before it starts) never counts
         spans = [(start, end) for start, end in spans if end > now and start < end]
-        merged: list[tuple[datetime, datetime]] = []
-        for start, end in sorted(spans):
-            if merged and start <= merged[-1][1]:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-            else:
-                merged.append((start, end))
-        return merged
+        return _merged(spans)
 
     async def async_added_to_hass(self) -> None:
         """Follow the EV coordinator's plan as well as the tariff."""
@@ -238,7 +305,7 @@ class EonNextCheapRateEntity(EonNextTariffEntity):
             (
                 t
                 for t in (
-                    *(t for pair in smart_slots(self._ev.data) for t in pair),
+                    *(t for pair in self._cheap_spans() for t in pair),
                     ends,
                 )
                 if t and t > now
