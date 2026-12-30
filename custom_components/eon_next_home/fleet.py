@@ -40,6 +40,7 @@ from .coordinator import (
     _schedules_of,
     describe_preferences,
     fleet_cars,
+    not_applied,
 )
 from .energy import EonNextConfigEntry, offer
 
@@ -284,11 +285,22 @@ class FleetSmartCharging(_FleetSwitch):
         await self._mutate(
             MUTATION_SMART_CONTROL, "UNSUSPEND", True, "resume smart charging"
         )
+        # This car's own switch now says what's wanted, not the account's
+        self.coordinator.forget_pause(self._car_id)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._mutate(
-            MUTATION_SMART_CONTROL, "SUSPEND", False, "suspend smart charging"
-        )
+        # Before sending: E.ON may make the change and the answer be lost, and
+        # the account's switch mustn't then resume this car
+        record = self.coordinator.pause_record(self._car_id)
+        self.coordinator.forget_pause(self._car_id)
+        try:
+            await self._mutate(
+                MUTATION_SMART_CONTROL, "SUSPEND", False, "suspend smart charging"
+            )
+        except HomeAssistantError as err:
+            if record is not None and not_applied(err.__cause__):
+                self.coordinator.set_pause(self._car_id, record)
+            raise
 
 
 class FleetBoostCharge(_FleetSwitch):

@@ -11,6 +11,12 @@ CONF_TOKEN = "token"
 CONF_TOKEN_EXPIRY = "token_expiry"  # Unix timestamp
 CONF_ACCOUNT_NUMBER = "account_number"
 CONF_DEVICE_ID = "device_id"
+# Cars the account's Smart Charging switch suspended and hasn't resumed
+CONF_PAUSED_VEHICLES = "paused_vehicle_ids"
+# Of those, the ones E.ON hasn't reported yet: until when to wait for it to
+CONF_UNCONFIRMED_PAUSES = "unconfirmed_pauses"
+# How long a new pause is kept while E.ON hasn't yet reported it
+PAUSE_CONFIRM_SECONDS = 15 * 60
 # Set on entries made before 1.6 (by the minor-version migration): the device
 # keeps taking its name from the car E.ON is linked to, as it always did, so
 # nothing is renamed. New entries name the device DEVICE_NAME instead, which
@@ -314,7 +320,7 @@ query GetDevicePreferences($accountNumber: String!) {
     id
     name
     deviceType
-    status { currentState }
+    status { isSuspended currentState }
     preferences { schedules { dayOfWeek time max } }
   }
 }
@@ -360,6 +366,7 @@ SMART_CONTROL_CAPABLE = "SMART_CONTROL_CAPABLE"
 # Away or unplugged. E.ON has had no plan for a car in this state, so another
 # car's plan isn't read while it's in it: one request a poll saved per car
 SMART_CONTROL_NOT_AVAILABLE = "SMART_CONTROL_NOT_AVAILABLE"
+SMART_CONTROL_OFF = "SMART_CONTROL_OFF"
 
 # SmartFlexDeviceState values meaning E.ON can no longer control the vehicle until
 # the user reconnects it (re-authorises it with the car maker) in the E.ON Next app

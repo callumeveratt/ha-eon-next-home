@@ -18,10 +18,12 @@ from custom_components.eon_next_home.const import (
     CONF_BACKFILL_PROGRESS,
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
+    CONF_PAUSED_VEHICLES,
     CONF_SCAN_INTERVAL,
     CONF_STATISTICS_VERSION,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
+    CONF_UNCONFIRMED_PAUSES,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -213,6 +215,13 @@ async def test_reauth_replaces_the_credentials(hass) -> None:
     }
 
 
+async def test_reauth_keeps_the_paused_cars(hass) -> None:
+    kept = {CONF_PAUSED_VEHICLES: ["D"], CONF_UNCONFIRMED_PAUSES: {"D": 5.0}}
+    entry = _entry(hass, **kept)
+    await _reauth(hass, entry, {CONF_API_KEY: "sk_live_new"})
+    assert {key: entry.data[key] for key in kept} == kept
+
+
 async def test_reauth_keeps_the_car_named_device_flag(hass) -> None:
     entry = _entry(hass, **{CONF_NAME_DEVICE_AFTER_VEHICLE: True})
     await _reauth(hass, entry, {CONF_API_KEY: "sk_live_new"})
@@ -310,7 +319,7 @@ async def test_reconfigure_keeping_the_same_account_changes_nothing(hass) -> Non
 
 
 async def test_reconfigure_switches_account_and_drops_the_cached_device(hass) -> None:
-    entry = _entry(hass, **{CONF_DEVICE_ID: "D"})
+    entry = _entry(hass, **{CONF_DEVICE_ID: "D", CONF_PAUSED_VEHICLES: ["D"]})
     result = await _reconfigure(
         hass, entry, {CONF_ACCOUNT_NUMBER: "A-2"}, accounts=("A-1", "A-2")
     )
@@ -320,6 +329,7 @@ async def test_reconfigure_switches_account_and_drops_the_cached_device(hass) ->
     assert entry.title == "E.ON Next Home (A-2)"
     assert entry.data[CONF_ACCOUNT_NUMBER] == "A-2"
     assert CONF_DEVICE_ID not in entry.data
+    assert CONF_PAUSED_VEHICLES not in entry.data
 
 
 async def test_reconfigure_refuses_an_account_already_set_up(hass) -> None:

@@ -107,15 +107,18 @@ async def test_sensors_per_fuel(
         assert state.attributes["renewed"] is False
     # Months away: no repair yet
     assert (
-        ir.async_get(hass).async_get_issue(
-            DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity")
-        )
+        ir.async_get(hass).async_get_issue(DOMAIN, _issue_id(hass, "electricity"))
         is None
     )
 
 
 def _coordinator(hass):
     return hass.config_entries.async_entries(DOMAIN)[0].runtime_data.tariffs
+
+
+def _issue_id(hass: HomeAssistant, fuel: str) -> str:
+    entry_id = hass.config_entries.async_entries(DOMAIN)[0].entry_id
+    return tariff_ending_issue_id(entry_id, fuel)
 
 
 @pytest.mark.parametrize(
@@ -149,9 +152,7 @@ async def test_the_repair_appears_six_weeks_before_the_end(
     tariffs = _coordinator(hass)
     freezer.move_to(now)
     tariffs._update_ending_issue("electricity", tariffs.data["electricity"])
-    issue = ir.async_get(hass).async_get_issue(
-        DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity")
-    )
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, _issue_id(hass, "electricity"))
     assert (issue is not None) is raised
     if raised:
         assert issue.translation_key == "tariff_ending"
@@ -177,7 +178,7 @@ async def test_the_repair_clears_once_renewed_and_is_never_raised_without_a_date
     await _setup(hass, FakeKraken())
     tariffs = _coordinator(hass)
     issues = ir.async_get(hass)
-    issue_id = tariff_ending_issue_id(ACCOUNT, "gas")
+    issue_id = _issue_id(hass, "gas")
     freezer.move_to("2027-04-01T12:00:00+00:00")
     tariffs._update_ending_issue("gas", tariffs.data["gas"])
     assert issues.async_get_issue(DOMAIN, issue_id) is not None
@@ -229,14 +230,8 @@ async def test_a_poll_raises_it_for_each_fuel_and_a_follow_on_clears_it(
     fake = FakeKraken()
     await _setup(hass, fake)
     issues = ir.async_get(hass)
-    assert (
-        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity"))
-        is not None
-    )
-    assert (
-        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas"))
-        is not None
-    )
+    assert issues.async_get_issue(DOMAIN, _issue_id(hass, "electricity")) is not None
+    assert issues.async_get_issue(DOMAIN, _issue_id(hass, "gas")) is not None
     # Renewed electricity only: the next poll clears that one and keeps gas
     tariffs = _coordinator(hass)
     with patch.object(
@@ -246,14 +241,8 @@ async def test_a_poll_raises_it_for_each_fuel_and_a_follow_on_clears_it(
     ):
         await tariffs.async_refresh()
     assert tariffs.data["electricity"].renewed is True
-    assert (
-        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "electricity"))
-        is None
-    )
-    assert (
-        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas"))
-        is not None
-    )
+    assert issues.async_get_issue(DOMAIN, _issue_id(hass, "electricity")) is None
+    assert issues.async_get_issue(DOMAIN, _issue_id(hass, "gas")) is not None
     state = hass.states.get("sensor.e_on_next_electricity_meter_tariff_ends")
     assert state.attributes["renewed"] is True
     # Then gas: its follow-on comes from the gas agreements
@@ -265,19 +254,24 @@ async def test_a_poll_raises_it_for_each_fuel_and_a_follow_on_clears_it(
         await tariffs.async_refresh()
     assert tariffs.data["gas"].renewed is True
     assert tariffs.data["electricity"].renewed is False
-    assert (
-        issues.async_get_issue(DOMAIN, tariff_ending_issue_id(ACCOUNT, "gas")) is None
-    )
+    assert issues.async_get_issue(DOMAIN, _issue_id(hass, "gas")) is None
 
 
 async def test_removing_the_integration_clears_both_repairs(
     hass: HomeAssistant,
 ) -> None:
-    for fuel in ("electricity", "gas"):
+    registry = ir.async_get(hass)
+    # This entry's, and the account-number IDs earlier versions used
+    ids = [
+        tariff_ending_issue_id(owner, fuel)
+        for owner in ("E1", ACCOUNT)
+        for fuel in ("electricity", "gas")
+    ]
+    for issue_id in ids:
         ir.async_create_issue(
             hass,
             DOMAIN,
-            tariff_ending_issue_id(ACCOUNT, fuel),
+            issue_id,
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
             translation_key="tariff_ending",
@@ -285,19 +279,40 @@ async def test_removing_the_integration_clears_both_repairs(
     await async_remove_entry(
         hass, SimpleNamespace(entry_id="E1", data={"account_number": ACCOUNT})
     )
-    for fuel in ("electricity", "gas"):
-        assert (
-            ir.async_get(hass).async_get_issue(
-                DOMAIN, tariff_ending_issue_id(ACCOUNT, fuel)
-            )
-            is None
-        )
+    assert [registry.async_get_issue(DOMAIN, i) for i in ids] == [None] * 4
     # An entry without an account number is left alone rather than failing
     await async_remove_entry(hass, SimpleNamespace(entry_id="E2", data={}))
 
 
-def test_issue_ids_are_per_account_and_fuel() -> None:
-    assert tariff_ending_issue_id("A-1", "gas") == "tariff_ending_A-1_gas"
+@patch("custom_components.eon_next_home.energy.asyncio.sleep", lambda _s: _no_sleep(_s))  # noqa: PLW0108
+async def test_the_repair_under_the_account_number_is_replaced(
+    recorder_mock,
+    hass: HomeAssistant,
+    enable_custom_integrations,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    freezer.move_to("2027-04-01T12:00:00+00:00")
+    old = tariff_ending_issue_id(ACCOUNT, "gas")
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        old,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="tariff_ending",
+    )
+    ir.async_ignore_issue(hass, DOMAIN, old, True)
+    await _setup(hass, FakeKraken())
+    registry = ir.async_get(hass)
+    assert registry.async_get_issue(DOMAIN, old) is None
+    new = registry.async_get_issue(DOMAIN, _issue_id(hass, "gas"))
+    # Ignored before the upgrade, ignored still
+    assert new.dismissed_version is not None
+    assert not [i for _, i in registry.issues if ACCOUNT in i]
+
+
+def test_issue_ids_are_per_entry_and_fuel() -> None:
+    assert tariff_ending_issue_id("E1", "gas") == "tariff_ending_E1_gas"
 
 
 def test_last_day() -> None:
