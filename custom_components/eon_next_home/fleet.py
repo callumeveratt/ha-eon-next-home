@@ -284,11 +284,14 @@ class FleetSmartCharging(_FleetSwitch):
         await self._mutate(
             MUTATION_SMART_CONTROL, "UNSUSPEND", True, "resume smart charging"
         )
+        # This car's own switch now says what's wanted, not the account's
+        self.coordinator.forget_pause(self._car_id)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._mutate(
             MUTATION_SMART_CONTROL, "SUSPEND", False, "suspend smart charging"
         )
+        self.coordinator.forget_pause(self._car_id)
 
 
 class FleetBoostCharge(_FleetSwitch):

@@ -37,7 +37,7 @@ from .const import (
     SERVICE_REPLAN,
     SERVICE_SET_CHARGE_PREFERENCES,
 )
-from .coordinator import EonNextEVCoordinator, vehicle_link_issue_id
+from .coordinator import EonNextEVCoordinator, delete_vehicle_link_issues
 from .energy import (
     EonNextConfigEntry,
     EonNextConsumptionCoordinator,
@@ -380,7 +380,7 @@ async def async_remove_config_entry_device(
 
 async def async_remove_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> None:
     """Clear this entry's repair issues when the integration is removed."""
-    ir.async_delete_issue(hass, DOMAIN, vehicle_link_issue_id(entry.entry_id))
+    delete_vehicle_link_issues(hass, entry.entry_id)
     account = entry.data.get(CONF_ACCOUNT_NUMBER)
     if account:
         for fuel in ("electricity", "gas"):

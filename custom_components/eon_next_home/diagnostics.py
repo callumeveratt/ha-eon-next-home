@@ -15,13 +15,19 @@ from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from .const import CONF_ACCOUNT_NUMBER, CONF_DEVICE_ID, CONF_TOKEN
+from .const import (
+    CONF_ACCOUNT_NUMBER,
+    CONF_DEVICE_ID,
+    CONF_PAUSED_VEHICLES,
+    CONF_TOKEN,
+)
 from .energy import EonNextConfigEntry, EonNextData
 
 # Credentials, the account number, E.ON's IDs for the account's devices, and
 # the car's name (it can be one the person chose). The make, model and battery
 # size stay: they're what's useful when something doesn't work.
 TO_REDACT = {
+    CONF_PAUSED_VEHICLES,
     CONF_API_KEY,
     CONF_TOKEN,
     CONF_ACCOUNT_NUMBER,

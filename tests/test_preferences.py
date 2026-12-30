@@ -119,7 +119,7 @@ async def test_guard_rejects_other_vehicle_before_write(make_coord):
         patch.object(coord, "async_graphql_mutation", AsyncMock()) as mutate,
         pytest.raises(
             ServiceValidationError,
-            match=r"^E\.ON Next is linked to My EV, not vehicle DEV1; nothing was changed$",
+            match=r"^The integration now follows My EV, not vehicle DEV1; nothing was changed$",
         ),
     ):
         await coord.async_set_charge_preferences(
@@ -134,7 +134,7 @@ async def test_guard_rejects_other_vehicle_before_write(make_coord):
         # Named by its ID when E.ON gives no name
         (
             [{"id": "other", "deviceType": "ELECTRIC_VEHICLES"}],
-            "is linked to other, not vehicle DEV1",
+            "now follows other, not vehicle DEV1",
         ),
         # No car linked at all
         ([], "has no car linked"),

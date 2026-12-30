@@ -193,8 +193,9 @@ class EonNextEVSmartControlSwitch(
         super()._handle_coordinator_update()
 
     async def async_turn_on(self, **kwargs) -> None:
-        """Resume smart control."""
-        await self._send(True)
+        """Resume smart control, on whichever car this switch suspended it."""
+        if not await self._resume_paused():
+            await self._send(True)
 
     async def async_turn_off(self, **kwargs) -> None:
         """Suspend smart control."""
@@ -205,6 +206,9 @@ class EonNextEVSmartControlSwitch(
         # service see that E.ON didn't take the change
         verb = "resume" if on else "suspend"
         device_id = await _linked_device_id(self.coordinator, f"{verb} smart charging")
+        if not on:
+            # Before sending: E.ON may make the change and the answer be lost
+            self.coordinator.remember_pause(device_id)
         self._optimistic_on = on
         self.async_write_ha_state()
         try:
@@ -219,6 +223,35 @@ class EonNextEVSmartControlSwitch(
                 f"Couldn't {verb} E.ON smart charging: {err}"
             ) from err
         await self.coordinator.async_request_refresh()
+
+    async def _resume_paused(self) -> bool:
+        """Resume the cars this switch suspended; False if none needs it.
+
+        E.ON may have taken on another car since the switch was turned off, and
+        the entities with it, so the car shown isn't necessarily the one to
+        resume.
+        """
+        if not self.coordinator.paused_vehicles:
+            return False
+        try:
+            cars = await self.coordinator.async_vehicles_to_resume()
+            for device_id in cars:
+                await self.coordinator.async_graphql_mutation(
+                    MUTATION_SMART_CONTROL,
+                    {"deviceId": device_id, "action": "UNSUSPEND"},
+                )
+                self.coordinator.forget_pause(device_id)
+        except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
+            raise HomeAssistantError(
+                f"Couldn't resume E.ON smart charging: {err}"
+            ) from err
+        if not cars:
+            return False
+        if self.coordinator.shown_vehicle_id in cars:
+            self._optimistic_on = True
+            self.async_write_ha_state()
+        await self.coordinator.async_request_refresh()
+        return True
 
 
 async def _linked_device_id(coordinator: EonNextEVCoordinator, what: str) -> str:

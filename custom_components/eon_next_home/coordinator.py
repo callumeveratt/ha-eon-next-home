@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -37,6 +38,7 @@ from .const import (
     CONF_ADAPTIVE_POLLING,
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
+    CONF_PAUSED_VEHICLES,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
@@ -62,6 +64,7 @@ from .const import (
     SMART_CONTROL_CAPABLE,
     SMART_CONTROL_MANAGED_STATES,
     SMART_CONTROL_NOT_AVAILABLE,
+    SMART_CONTROL_OFF,
     VEHICLE_LINK_BROKEN_STATES,
     WEEKDAYS,
     WEEKEND,
@@ -292,6 +295,56 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
     def shown_vehicle_id(self) -> str | None:
         """The car the EV entities show, or last showed if a poll found none."""
         return self.ev_device_id or self._followed
+
+    # ── Cars paused from the Smart Charging switch ─────────────────────────────
+
+    @property
+    def paused_vehicles(self) -> frozenset[str]:
+        """Cars the Smart Charging switch suspended and hasn't resumed.
+
+        Kept with the entry: the entities can move to another car, or Home
+        Assistant restart, between turning the switch off and back on.
+        """
+        return frozenset(self._entry.data.get(CONF_PAUSED_VEHICLES, ()))
+
+    def remember_pause(self, device_id: str) -> None:
+        """Note that the Smart Charging switch is suspending this car."""
+        self._store_paused(self.paused_vehicles | {device_id})
+
+    def forget_pause(self, device_id: str) -> None:
+        """This car has been resumed, or its own switch has taken it over."""
+        self._store_paused(self.paused_vehicles - {device_id})
+
+    def _store_paused(self, paused: frozenset[str]) -> None:
+        if paused == self.paused_vehicles:
+            return
+        data = {**self._entry.data, CONF_PAUSED_VEHICLES: sorted(paused)}
+        self.hass.config_entries.async_update_entry(self._entry, data=data)
+
+    async def async_vehicles_to_resume(self) -> list[str]:
+        """What turning Smart Charging on should resume, read fresh from E.ON.
+
+        The cars the switch paused that are still suspended, and the car shown
+        if it is suspended too. Empty if none the switch paused needs resuming.
+        Cars since resumed elsewhere, or no longer on the account, are
+        forgotten; an answer with no cars at all forgets nothing.
+        """
+        listed = await self._async_read_preferences()
+        cars = {
+            d["id"]: (d.get("status") or {}).get("isSuspended")
+            for d in listed.get("devices") or []
+            if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
+        }
+        if not cars:
+            return []
+        paused = frozenset(
+            i for i in self.paused_vehicles if i in cars and cars[i] is not False
+        )
+        self._store_paused(paused)
+        if not paused:
+            return []
+        shown = self.shown_vehicle_id
+        return sorted(paused | ({shown} if cars.get(shown) else set()))
 
     async def async_set_preferences(
         self, departure_time: str, target_soc: int, device_id: str
@@ -721,7 +774,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
     def _followed_first(self, data: dict[str, Any]) -> dict[str, Any]:
         """data with the car to follow first, which is the one _ev_device takes."""
-        car = _car_to_follow(data, self._followed)
+        car = _car_to_follow(data, self._followed, self.paused_vehicles)
         if car is None:
             return data
         devices = sorted(data["devices"], key=lambda d: d.get("id") != car)
@@ -1122,18 +1175,16 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
         Cleared again as soon as the alerts and the broken state are gone.
         """
-        # Any car's: the entities can move on from the one with the problem
-        ev, problem = next(
-            (
-                (car, found)
-                for car in data.get("devices") or []
-                if car.get("deviceType") == "ELECTRIC_VEHICLES"
-                and (found := vehicle_link_problem(car))
-            ),
-            ({}, None),
-        )
-        issue_id = vehicle_link_issue_id(self._entry.entry_id)
-        if problem:
+        # Every car's, each with its own repair: the entities can move on from
+        # the one with the problem, and ignoring one must not hide another's
+        raised = set()
+        for car in data.get("devices") or []:
+            if car.get("deviceType") != "ELECTRIC_VEHICLES":
+                continue
+            if not (problem := vehicle_link_problem(car)):
+                continue
+            issue_id = vehicle_link_issue_id(self._entry.entry_id, car.get("id"))
+            raised.add(issue_id)
             ir.async_create_issue(
                 self.hass,
                 DOMAIN,
@@ -1142,12 +1193,11 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 severity=ir.IssueSeverity.WARNING,
                 translation_key=ISSUE_VEHICLE_LINK,
                 translation_placeholders={
-                    "vehicle": ev.get("name") or "your vehicle",
+                    "vehicle": car.get("name") or "your vehicle",
                     "details": problem,
                 },
             )
-        else:
-            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+        delete_vehicle_link_issues(self.hass, self._entry.entry_id, keep=raised)
 
     def _remember_device_id(self, device_id: str) -> None:
         """Store the EV's device ID (first sight, or a different car was linked)."""
@@ -1328,12 +1378,16 @@ def _ev_device(data: dict[str, Any] | None) -> dict[str, Any]:
     )
 
 
-def _car_to_follow(data: dict[str, Any], shown: str | None) -> str | None:
+def _car_to_follow(
+    data: dict[str, Any], shown: str | None, paused: Collection[str] = ()
+) -> str | None:
     """The car the EV entities follow: normally the one E.ON is smart charging.
 
     That's the one car whose charging E.ON is managing now. With none, and the
-    car shown away or unplugged, it's the one car that's plugged in and ready:
-    E.ON may never plan for it, and that's when its state matters. Otherwise it
+    car shown away, unplugged, suspended or out of contact, it's the one car
+    that's plugged in and ready: E.ON may never plan for it, and that's when its
+    state matters. A car suspended from the Smart Charging switch (in paused)
+    isn't left for that, so the switch stays on the car it paused. Otherwise it
     stays on the car shown, so the entities don't jump when a car is unplugged.
     Until one is shown, that's E.ON's first. A car without an ID can't be followed.
     """
@@ -1347,7 +1401,12 @@ def _car_to_follow(data: dict[str, Any], shown: str | None) -> str | None:
     managed = [i for i, s in states.items() if s in SMART_CONTROL_MANAGED_STATES]
     if len(managed) == 1:
         return managed[0]
-    if not managed and states.get(shown) == SMART_CONTROL_NOT_AVAILABLE:
+    state = states.get(shown)
+    absent = state == SMART_CONTROL_NOT_AVAILABLE or (
+        shown not in paused
+        and state in (SMART_CONTROL_OFF, *VEHICLE_LINK_BROKEN_STATES)
+    )
+    if not managed and absent:
         ready = [i for i, s in states.items() if s == SMART_CONTROL_CAPABLE]
         if len(ready) == 1:
             return ready[0]
@@ -1387,7 +1446,7 @@ def _checked_vehicle(data: dict[str, Any], expected: str | None) -> dict[str, An
     if wanted in (None, found):
         wanted = f"vehicle {expected}"
     raise ServiceValidationError(
-        f"E.ON Next is linked to {found}, not {wanted}; nothing was changed"
+        f"The integration now follows {found}, not {wanted}; nothing was changed"
     )
 
 
@@ -1620,9 +1679,20 @@ def _with_legacy_keys(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def vehicle_link_issue_id(entry_id: str) -> str:
+def delete_vehicle_link_issues(
+    hass: HomeAssistant, entry_id: str, *, keep: Collection[str] = ()
+) -> None:
+    """Delete this entry's link repairs, other than those in keep."""
+    # Also matches the one-per-entry ID earlier versions used
+    prefix = f"{ISSUE_VEHICLE_LINK}_{entry_id}"
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if domain == DOMAIN and issue_id.startswith(prefix) and issue_id not in keep:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+
+
+def vehicle_link_issue_id(entry_id: str, device_id: str | None) -> str:
     """The repair issue raised for this entry when E.ON loses the car."""
-    return f"{ISSUE_VEHICLE_LINK}_{entry_id}"
+    return f"{ISSUE_VEHICLE_LINK}_{entry_id}_{device_id}"
 
 
 def vehicle_link_problem(ev: dict[str, Any]) -> str | None:

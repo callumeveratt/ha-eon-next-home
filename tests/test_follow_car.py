@@ -105,7 +105,11 @@ NAMELESS = {**_car(None, "Unknown", MANAGED), "id": None}
         (AWAY, "LOST_CONNECTION", [], "T-3df0"),
         # Neither, and the Tesla is there, or doesn't say it's away: stay
         (READY, READY, [], "T-3df0"),
-        ("LOST_CONNECTION", READY, [], "T-3df0"),
+        # Neither, and the Tesla is suspended or out of contact: the ready one
+        ("LOST_CONNECTION", READY, [], "S-409a"),
+        ("AUTHENTICATION_FAILED", READY, [], "S-409a"),
+        ("SMART_CONTROL_OFF", READY, [], "S-409a"),
+        ("SMART_CONTROL_OFF", AWAY, [], "T-3df0"),
         (None, READY, [], "T-3df0"),
         # Two others are ready: no telling which
         (AWAY, READY, [_car("K-0001", "Kia")], "T-3df0"),
@@ -203,7 +207,7 @@ async def test_the_car_is_kept_through_an_answer_with_no_car(make_coord) -> None
 
 
 def test_the_preferences_read_asks_for_each_cars_state() -> None:
-    assert "status { currentState }" in QUERY_DEVICE_PREFERENCES
+    assert "status { isSuspended currentState }" in QUERY_DEVICE_PREFERENCES
 
 
 SLOT = {
@@ -263,30 +267,45 @@ async def test_a_plan_emptied_with_the_move_waits_for_the_next_poll(
     assert len(events) == 1
 
 
-async def test_a_link_problem_stays_when_the_entities_move_on(hass, make_coord) -> None:
+async def test_each_car_has_its_own_link_repair(hass, make_coord) -> None:
     coord = _on(make_coord, "S-409a")
-    issue_id = coord_mod.vehicle_link_issue_id(coord._entry.entry_id)
+    entry_id = coord._entry.entry_id
     registry = ir.async_get(hass)
-    coord._update_vehicle_link_issue(
-        {"devices": [_skoda(MANAGED), _tesla("LOST_CONNECTION")]}
+
+    def repair(car):
+        issue_id = coord_mod.vehicle_link_issue_id(entry_id, car)
+        return registry.async_get_issue(DOMAIN, issue_id)
+
+    # The one-per-entry repair an earlier version raised is cleared
+    old = f"vehicle_link_problem_{entry_id}"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        old,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="vehicle_link_problem",
     )
-    issue = registry.async_get_issue(DOMAIN, issue_id)
-    assert issue.translation_placeholders["vehicle"] == "Tesla Model 3"
-    # The one shown first, if both have one; a charger's isn't a car's
-    charger = {**_tesla("LOST_CONNECTION"), "deviceType": "CP", "name": "Charger"}
+    charger = {**_tesla("LOST_CONNECTION"), "id": "CP1", "deviceType": "CP"}
     coord._update_vehicle_link_issue(
-        {
-            "devices": [
-                charger,
-                _skoda("LOST_CONNECTION"),
-                _tesla("LOST_CONNECTION"),
-            ]
-        }
+        {"devices": [charger, _skoda(MANAGED), _tesla("LOST_CONNECTION")]}
     )
-    issue = registry.async_get_issue(DOMAIN, issue_id)
-    assert issue.translation_placeholders["vehicle"] == "Skoda Enyaq"
+    assert repair("T-3df0").translation_placeholders["vehicle"] == "Tesla Model 3"
+    assert repair("S-409a") is None and repair("CP1") is None
+    assert registry.async_get_issue(DOMAIN, old) is None
+
+    # Ignoring one car's doesn't hide the other's
+    ir.async_ignore_issue(
+        hass, DOMAIN, coord_mod.vehicle_link_issue_id(entry_id, "T-3df0"), True
+    )
+    coord._update_vehicle_link_issue(
+        {"devices": [_skoda("LOST_CONNECTION"), _tesla("LOST_CONNECTION")]}
+    )
+    assert repair("S-409a").dismissed_version is None
+    assert repair("T-3df0").dismissed_version is not None
+
     coord._update_vehicle_link_issue({"devices": [_skoda(MANAGED), _tesla()]})
-    assert registry.async_get_issue(DOMAIN, issue_id) is None
+    assert repair("T-3df0") is None and repair("S-409a") is None
 
 
 # ── Actions go to the car E.ON is on, and stay on it ────────────────────────
@@ -363,7 +382,7 @@ async def test_the_error_names_both_cars(make_coord, name, wanted) -> None:
     with _answers(coord, moved), pytest.raises(ServiceValidationError) as raised:
         await coord.async_set_charge_preferences(85, expected_vehicle_id="T-3df0")
     assert str(raised.value) == (
-        f"E.ON Next is linked to Skoda Enyaq, not {wanted}; nothing was changed"
+        f"The integration now follows Skoda Enyaq, not {wanted}; nothing was changed"
     )
 
 
@@ -404,7 +423,7 @@ async def _use(coord, name, answer):
 @pytest.mark.parametrize(
     "answer, says",
     [
-        (MOVED, "E.ON Next is linked to Skoda Enyaq, not Tesla Model 3"),
+        (MOVED, "The integration now follows Skoda Enyaq, not Tesla Model 3"),
         ({"devices": []}, "E.ON Next has no car linked"),
     ],
 )
@@ -666,3 +685,98 @@ async def test_moving_to_another_car_starts_quick_polling(make_coord) -> None:
     assert coord._busy_until is None
     coord._adapt_interval({"devices": [_skoda(), _tesla(AWAY)]})
     assert coord._busy_until is not None
+
+
+# ── Cars paused from the Smart Charging switch ──────────────────────────────
+
+
+def _paused(car, state="SMART_CONTROL_OFF", suspended=True):
+    return {**car, "status": {"currentState": state, "isSuspended": suspended}}
+
+
+def _resumed(mutate):
+    return [
+        (c.args[1]["deviceId"], c.args[1]["action"]) for c in mutate.await_args_list
+    ]
+
+
+async def _switch(coord, on, answer, error=None):
+    switch = _quiet(EonNextEVSmartControlSwitch(coord))
+    with (
+        patch.object(coord, "async_graphql_query", AsyncMock(return_value=answer)),
+        patch.object(
+            coord, "async_graphql_mutation", AsyncMock(side_effect=error)
+        ) as mutate,
+        patch.object(coord, "async_request_refresh", AsyncMock()),
+    ):
+        await (switch.async_turn_on() if on else switch.async_turn_off())
+    return switch, mutate
+
+
+async def test_turning_the_switch_back_on_resumes_the_car_it_paused(
+    make_coord,
+) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA, SKODA)
+    await _switch(coord, False, {"devices": [TESLA, SKODA]})
+    assert coord.paused_vehicles == {"T-3df0"}
+
+    # E.ON takes on the Skoda, and the entities move to it
+    moved = {"devices": [_paused(TESLA), _skoda(MANAGED)]}
+    coord.data = coord_mod._with_legacy_keys(coord._followed_first(moved))
+    coord._remember_device_id("S-409a")
+    switch, mutate = await _switch(coord, True, moved)
+    assert _resumed(mutate) == [("T-3df0", "UNSUSPEND")]
+    assert coord.paused_vehicles == frozenset()
+    # The car shown wasn't changed, so nothing is assumed about it
+    assert not switch.assumed_state
+
+
+async def test_turning_on_also_resumes_the_car_shown_if_suspended(
+    make_coord,
+) -> None:
+    coord = _on(make_coord, "S-409a", SKODA, TESLA)
+    coord.remember_pause("T-3df0")
+    switch, mutate = await _switch(
+        coord, True, {"devices": [_paused(SKODA), _paused(TESLA)]}
+    )
+    assert _resumed(mutate) == [("S-409a", "UNSUSPEND"), ("T-3df0", "UNSUSPEND")]
+    assert switch.is_on is True and switch.assumed_state
+
+
+async def test_a_car_resumed_elsewhere_is_forgotten(make_coord) -> None:
+    coord = _on(make_coord, "S-409a", SKODA, TESLA)
+    coord.remember_pause("T-3df0")
+    coord.remember_pause("GONE")
+    _, mutate = await _switch(coord, True, {"devices": [SKODA, TESLA]})
+    # Nothing the switch paused needs resuming: the car shown, as before
+    assert _resumed(mutate) == [("S-409a", "UNSUSPEND")]
+    assert coord.paused_vehicles == frozenset()
+
+
+async def test_an_answer_with_no_cars_forgets_nothing(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA)
+    coord.remember_pause("T-3df0")
+    with pytest.raises(ServiceValidationError):
+        await _switch(coord, True, {"devices": []})
+    assert coord.paused_vehicles == {"T-3df0"}
+
+
+async def test_a_failed_resume_is_reported_and_remembered(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA)
+    coord.remember_pause("T-3df0")
+    with pytest.raises(HomeAssistantError, match="Couldn't resume E.ON smart"):
+        await _switch(
+            coord,
+            True,
+            {"devices": [_paused(TESLA)]},
+            error=HomeAssistantError("rate limited"),
+        )
+    assert coord.paused_vehicles == {"T-3df0"}
+
+
+async def test_the_entities_stay_on_a_car_the_switch_paused(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA, SKODA)
+    listed = {"devices": [_paused(TESLA), SKODA]}
+    assert coord._followed_first(listed)["devices"][0]["id"] == "S-409a"
+    coord.remember_pause("T-3df0")
+    assert coord._followed_first(listed)["devices"][0]["id"] == "T-3df0"

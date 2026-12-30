@@ -2157,7 +2157,7 @@ async def test_the_repair_names_an_unnamed_vehicle_generically(
     with patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()
     issue = ir.async_get(hass).async_get_issue(
-        DOMAIN, f"vehicle_link_problem_{coord._entry.entry_id}"
+        DOMAIN, f"vehicle_link_problem_{coord._entry.entry_id}_DEV1"
     )
     assert issue.translation_placeholders["vehicle"] == "your vehicle"
 

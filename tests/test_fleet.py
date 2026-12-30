@@ -548,3 +548,17 @@ async def test_a_poll_clears_the_shown_switch_state(make_coord) -> None:
         switch._handle_coordinator_update()
     assert switch.assumed_state is False
     assert switch.is_on is True
+
+
+@pytest.mark.parametrize("turn", ["async_turn_on", "async_turn_off"])
+async def test_a_cars_own_switch_takes_over_from_the_accounts(make_coord, turn) -> None:
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2"))
+    coord.remember_pause("CAR2")
+    switch = FleetSmartCharging(coord, _car("CAR2"), [])
+    switch.async_write_ha_state = lambda: None
+    with (
+        patch.object(coord, "async_graphql_mutation", AsyncMock()),
+        patch.object(coord, "async_request_refresh", AsyncMock()),
+    ):
+        await getattr(switch, turn)()
+    assert coord.paused_vehicles == frozenset()
