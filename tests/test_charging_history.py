@@ -288,6 +288,27 @@ def test_last_session_skips_sessions_that_added_nothing() -> None:
     assert last.extra_state_attributes["recent_sessions"] == sessions
 
 
+def test_a_session_below_zero_counts_as_adding_nothing() -> None:
+    # Plugged in all afternoon without charging, before E.ON corrected it to 0
+    drained = {
+        "node": {
+            "start": "2026-12-29T12:12:00+00:00",
+            "end": "2026-12-29T18:35:49+00:00",
+            "stateOfChargeChange": "-1",
+            "stateOfChargeFinal": "37",
+            "energyAdded": {"value": "-0.58", "unit": "KILOWATT_HOUR"},
+        }
+    }
+    sessions = parse_sessions(_history([drained, *SESSIONS]))
+    assert (sessions[0]["energy_kwh"], sessions[0]["soc_change"]) == (0.0, -1.0)
+    last, _ = _sensors({"sessions": sessions})
+    assert last.native_value == 0.59
+
+    # The only session E.ON lists
+    last, _ = _sensors({"sessions": parse_sessions(_history([drained]))})
+    assert last.native_value == 0.0
+
+
 def test_last_session_is_zero_when_nothing_added_anything() -> None:
     sessions = [{"start": "b", "energy_kwh": 0.0}, {"start": "a", "energy_kwh": None}]
     last, _ = _sensors({"sessions": sessions})
