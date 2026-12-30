@@ -47,6 +47,7 @@ from custom_components.eon_next_home.time import EonNextEVReadyByTime
 
 NOW = datetime(2026, 12, 16, 1, 0, tzinfo=UTC)
 UTCNOW = "custom_components.eon_next_home.sensor.dt_util.utcnow"
+FLEET_UTCNOW = "custom_components.eon_next_home.fleet.dt_util.utcnow"
 DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
 
 
@@ -534,10 +535,25 @@ async def test_switch_states_follow_eon(make_coord) -> None:
     assert FleetSmartCharging(coord, {"id": "DEV1"}, []).is_on is True
     assert FleetSmartCharging(coord, {"id": "CAR2"}, []).is_on is False
     assert FleetBoostCharge(coord, {"id": "DEV1"}, []).is_on is False
-    assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
+    with patch(FLEET_UTCNOW, return_value=NOW):
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
     assert FleetBoostCharge(coord, {"id": "GONE"}, []).is_on is None
     del boosting["status"]["isSuspended"]
     assert FleetSmartCharging(coord, {"id": "CAR2"}, []).is_on is None
+
+
+async def test_an_ended_boost_does_not_hide_a_running_one(make_coord) -> None:
+    """A car's kept plan can hold a finished boost: only one still to end counts."""
+    plan = [
+        _slot("2026-12-16T00:00:00+00:00", "2026-12-16T00:30:00+00:00", "BOOST"),
+        _slot("2026-12-16T00:45:00+00:00", "2026-12-16T01:30:00+00:00", "SMART"),
+        _slot("2026-12-16T00:50:00+00:00", "2026-12-16T01:15:00+00:00", "BOOST"),
+    ]
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2", plan=plan))
+    with patch(FLEET_UTCNOW, return_value=NOW):
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
+        plan.pop()
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is False
 
 
 async def test_a_poll_clears_the_shown_switch_state(make_coord) -> None:
