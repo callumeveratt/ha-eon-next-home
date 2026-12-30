@@ -992,6 +992,8 @@ def _status(status):
         (UpdateFailed("429"), _status(429), True),
         (UpdateFailed("403"), _status(403), True),
         (UpdateFailed("down"), aiohttp.ClientConnectorError(Mock(), OSError()), True),
+        (UpdateFailed("connect"), aiohttp.ConnectionTimeoutError(), True),
+        (UpdateFailed("read"), aiohttp.SocketTimeoutError(), False),
         (UpdateFailed("408"), _status(408), False),
         (UpdateFailed("500"), _status(500), False),
         (UpdateFailed("lost"), aiohttp.ServerDisconnectedError(), False),
@@ -1052,3 +1054,22 @@ async def test_the_switch_names_the_cars_it_paused(make_coord) -> None:
     assert switch.extra_state_attributes == {
         "paused_vehicles": ["GONE", "Tesla Model 3"]
     }
+
+
+async def test_the_paused_list_is_written_when_it_changes(hass, make_coord) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA)
+    switch = EonNextEVSmartControlSwitch(coord)
+    switch.hass = hass
+    written = Mock()
+    switch.async_write_ha_state = written
+    await switch.async_added_to_hass()
+
+    # A car's own switch, say, between polls
+    _pause(coord, "T-3df0")
+    coord.forget_pause("T-3df0")
+    assert written.call_count == 2
+
+    for remove in switch._on_remove:
+        remove()
+    _pause(coord, "T-3df0")
+    assert written.call_count == 2

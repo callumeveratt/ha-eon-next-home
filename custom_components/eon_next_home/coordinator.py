@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
@@ -203,7 +203,10 @@ def not_applied(err: BaseException | None) -> bool:
     ):
         return True
     cause = err.__cause__ if err else None
-    if isinstance(cause, aiohttp.ClientConnectorError):
+    # No connection was made: refused, or timed out while connecting
+    if isinstance(
+        cause, (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)
+    ):
         return True
     # E.ON or its CDN turning it away, rate limits included. Not 408, a timeout
     return (
@@ -255,6 +258,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # one may not show it yet, so it mustn't forget the car
         self._pause_version = 0
         self._pausing = 0
+        self._pause_listeners: set[Callable[[], None]] = set()
         # Writes read E.ON's values, change one or both and send them back, so
         # two overlapping writes would each send back the other's stale value.
         # One at a time, from the fresh read to the read-back.
@@ -362,6 +366,15 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         data = {**self._entry.data, CONF_PAUSED_VEHICLES: sorted(paused)}
         data[CONF_UNCONFIRMED_PAUSES] = waiting
         self.hass.config_entries.async_update_entry(self._entry, data=data)
+        for changed in list(self._pause_listeners):
+            changed()
+
+    def async_add_pause_listener(
+        self, changed: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Call changed when a pause is remembered or forgotten; returns the remover."""
+        self._pause_listeners.add(changed)
+        return lambda: self._pause_listeners.discard(changed)
 
     @contextmanager
     def pausing(self, device_id: str) -> Iterator[None]:
