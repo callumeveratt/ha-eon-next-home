@@ -694,6 +694,11 @@ def _paused(car, state="SMART_CONTROL_OFF", suspended=True):
     return {**car, "status": {"currentState": state, "isSuspended": suspended}}
 
 
+def _pause(coord, car):
+    with coord.pausing(car):
+        pass
+
+
 def _resumed(mutate):
     return [
         (c.args[1]["deviceId"], c.args[1]["action"]) for c in mutate.await_args_list
@@ -735,7 +740,7 @@ async def test_turning_on_also_resumes_the_car_shown_if_suspended(
     make_coord,
 ) -> None:
     coord = _on(make_coord, "S-409a", SKODA, TESLA)
-    coord.remember_pause("T-3df0")
+    _pause(coord, "T-3df0")
     switch, mutate = await _switch(
         coord, True, {"devices": [_paused(SKODA), _paused(TESLA)]}
     )
@@ -745,8 +750,8 @@ async def test_turning_on_also_resumes_the_car_shown_if_suspended(
 
 async def test_a_car_resumed_elsewhere_is_forgotten(make_coord) -> None:
     coord = _on(make_coord, "S-409a", SKODA, TESLA)
-    coord.remember_pause("T-3df0")
-    coord.remember_pause("GONE")
+    _pause(coord, "T-3df0")
+    _pause(coord, "GONE")
     _, mutate = await _switch(coord, True, {"devices": [SKODA, TESLA]})
     # Nothing the switch paused needs resuming: the car shown, as before
     assert _resumed(mutate) == [("S-409a", "UNSUSPEND")]
@@ -755,7 +760,7 @@ async def test_a_car_resumed_elsewhere_is_forgotten(make_coord) -> None:
 
 async def test_an_answer_with_no_cars_forgets_nothing(make_coord) -> None:
     coord = _on(make_coord, "T-3df0", TESLA)
-    coord.remember_pause("T-3df0")
+    _pause(coord, "T-3df0")
     with pytest.raises(ServiceValidationError):
         await _switch(coord, True, {"devices": []})
     assert coord.paused_vehicles == {"T-3df0"}
@@ -763,7 +768,7 @@ async def test_an_answer_with_no_cars_forgets_nothing(make_coord) -> None:
 
 async def test_a_failed_resume_is_reported_and_remembered(make_coord) -> None:
     coord = _on(make_coord, "T-3df0", TESLA)
-    coord.remember_pause("T-3df0")
+    _pause(coord, "T-3df0")
     with pytest.raises(HomeAssistantError, match="Couldn't resume E.ON smart"):
         await _switch(
             coord,
@@ -778,5 +783,90 @@ async def test_the_entities_stay_on_a_car_the_switch_paused(make_coord) -> None:
     coord = _on(make_coord, "T-3df0", TESLA, SKODA)
     listed = {"devices": [_paused(TESLA), SKODA]}
     assert coord._followed_first(listed)["devices"][0]["id"] == "S-409a"
-    coord.remember_pause("T-3df0")
+    _pause(coord, "T-3df0")
     assert coord._followed_first(listed)["devices"][0]["id"] == "T-3df0"
+
+
+async def test_one_refused_car_doesnt_leave_the_others_paused(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA, SKODA)
+    _pause(coord, "S-409a")
+    _pause(coord, "T-3df0")
+    switch = _quiet(EonNextEVSmartControlSwitch(coord))
+    listed = {"devices": [_paused(TESLA), _paused(SKODA)]}
+    refused = [HomeAssistantError("refused"), None]
+    with (
+        patch.object(coord, "async_graphql_query", AsyncMock(return_value=listed)),
+        patch.object(
+            coord, "async_graphql_mutation", AsyncMock(side_effect=refused)
+        ) as mutate,
+        patch.object(coord, "async_request_refresh", AsyncMock()) as refresh,
+        pytest.raises(HomeAssistantError, match="smart charging: Skoda Enyaq: refused"),
+    ):
+        await switch.async_turn_on()
+    assert _resumed(mutate) == [("S-409a", "UNSUSPEND"), ("T-3df0", "UNSUSPEND")]
+    refresh.assert_awaited_once_with()
+    assert coord.paused_vehicles == {"S-409a"}
+    # The car shown did resume
+    assert switch.is_on is True and switch.assumed_state
+
+
+async def _poll(coord, *cars):
+    async def answer(query, *_):
+        plan = {"flexPlannedDispatches": []}
+        return plan if query == QUERY_DISPATCHES else {"devices": list(cars), **plan}
+
+    with patch.object(coord, "async_graphql_query", answer):
+        return await coord._async_update_data()
+
+
+async def test_a_poll_forgets_a_car_resumed_elsewhere(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0")
+    _pause(coord, "T-3df0")
+    await _poll(coord, _paused(TESLA), SKODA)
+    assert coord.paused_vehicles == {"T-3df0"}
+    # Resumed in the E.ON app, then out of contact: not held as paused any more
+    out = await _poll(coord, _tesla("LOST_CONNECTION"), SKODA)
+    assert coord.paused_vehicles == frozenset()
+    assert out["devices"][0]["id"] == "S-409a"
+
+
+async def test_a_poll_during_a_pause_request_forgets_nothing(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0")
+    with coord.pausing("T-3df0"):
+        # E.ON may not show the pause yet
+        await _poll(coord, TESLA, SKODA)
+    assert coord.paused_vehicles == {"T-3df0"}
+
+
+async def test_a_poll_sent_before_a_pause_forgets_nothing(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0")
+
+    async def overtaken(*_):
+        _pause(coord, "T-3df0")
+        return {"devices": [TESLA, SKODA], "flexPlannedDispatches": []}
+
+    with patch.object(coord, "async_graphql_query", overtaken):
+        await coord._async_update_data()
+    assert coord.paused_vehicles == {"T-3df0"}
+
+
+async def test_a_link_repairs_id_doesnt_hold_e_ons_id() -> None:
+    issue_id = coord_mod.vehicle_link_issue_id("entry", "T-3df0")
+    assert "T-3df0" not in issue_id
+    assert issue_id != coord_mod.vehicle_link_issue_id("entry", "S-409a")
+
+
+async def test_a_resume_that_cant_read_the_cars_says_so(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA)
+    _pause(coord, "T-3df0")
+    switch = _quiet(EonNextEVSmartControlSwitch(coord))
+    with (
+        patch.object(
+            coord, "async_graphql_query", AsyncMock(side_effect=UpdateFailed("down"))
+        ),
+        _sending(coord) as mutate,
+        pytest.raises(HomeAssistantError, match="smart charging: down"),
+    ):
+        await switch.async_turn_on()
+    mutate.assert_not_awaited()
+    assert coord.paused_vehicles == {"T-3df0"}

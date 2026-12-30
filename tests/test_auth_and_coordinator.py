@@ -1859,7 +1859,7 @@ async def test_setting_up_an_older_entry_keeps_the_device_named_after_the_car(
     assert entry.minor_version == 1
     # An account with an EV: only then is there a device to name
     assert await _set_up(hass, entry, _KrakenEV())
-    assert entry.minor_version == 2
+    assert entry.minor_version == 3
     assert entry.data["name_device_after_vehicle"] is True
     # Through the entry's own devices: async_get_device is deprecated (and
     # raises in tests) on newer Home Assistant
@@ -2157,7 +2157,7 @@ async def test_the_repair_names_an_unnamed_vehicle_generically(
     with patch.object(coord, "async_graphql_query", q):
         await coord._async_update_data()
     issue = ir.async_get(hass).async_get_issue(
-        DOMAIN, f"vehicle_link_problem_{coord._entry.entry_id}_DEV1"
+        DOMAIN, coord_mod.vehicle_link_issue_id(coord._entry.entry_id, "DEV1")
     )
     assert issue.translation_placeholders["vehicle"] == "your vehicle"
 

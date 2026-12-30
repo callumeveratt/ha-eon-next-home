@@ -67,7 +67,7 @@ class EonNextHomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
     # 2: entries made before it keep a device named after the car (see
     # CONF_NAME_DEVICE_AFTER_VEHICLE and async_migrate_entry)
-    MINOR_VERSION = 2
+    MINOR_VERSION = 3
 
     def __init__(self) -> None:
         """Initialise flow state."""

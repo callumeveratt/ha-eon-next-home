@@ -288,10 +288,12 @@ class FleetSmartCharging(_FleetSwitch):
         self.coordinator.forget_pause(self._car_id)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
+        # Before sending: E.ON may make the change and the answer be lost, and
+        # the account's switch mustn't then resume this car
+        self.coordinator.forget_pause(self._car_id)
         await self._mutate(
             MUTATION_SMART_CONTROL, "SUSPEND", False, "suspend smart charging"
         )
-        self.coordinator.forget_pause(self._car_id)
 
 
 class FleetBoostCharge(_FleetSwitch):

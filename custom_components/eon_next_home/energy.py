@@ -257,9 +257,12 @@ def _starts_by(agreement: dict[str, Any], ends: datetime) -> bool:
     return start is not None and start >= ends
 
 
-def tariff_ending_issue_id(account_number: str, fuel: str) -> str:
-    """The repair issue raised when this account's tariff for `fuel` is ending."""
-    return f"{ISSUE_TARIFF_ENDING}_{account_number}_{fuel}"
+def tariff_ending_issue_id(entry_id: str, fuel: str) -> str:
+    """The repair issue raised when this account's tariff for `fuel` is ending.
+
+    By entry, not account number: diagnostics downloads list issue IDs.
+    """
+    return f"{ISSUE_TARIFF_ENDING}_{entry_id}_{fuel}"
 
 
 class EonNextTariffCoordinator(
@@ -346,7 +349,11 @@ class EonNextTariffCoordinator(
         Cleared once a follow-on agreement appears, the end date moves out of
         the window, or the tariff has ended.
         """
-        issue_id = tariff_ending_issue_id(self.account_number, fuel)
+        issue_id = tariff_ending_issue_id(self._ev._entry.entry_id, fuel)
+        # Earlier versions made the ID from the account number
+        ir.async_delete_issue(
+            self.hass, DOMAIN, tariff_ending_issue_id(self.account_number, fuel)
+        )
         now = dt_util.utcnow()
         if (
             tariff

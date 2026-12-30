@@ -32,7 +32,9 @@ from .const import (
     ATTR_TARGET_CHARGE,
     ATTR_WAIT_FOR_PLAN,
     CONF_ACCOUNT_NUMBER,
+    CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
+    CONF_PAUSED_VEHICLES,
     DOMAIN,
     SERVICE_REPLAN,
     SERVICE_SET_CHARGE_PREFERENCES,
@@ -235,6 +237,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     linked to, renaming itself (and every entity's friendly name) when E.ON
     switched cars. New entries use a fixed name; entries made before keep the
     old behaviour so nothing of the user's is renamed.
+
+    1.3: the Smart Charging switch now remembers the cars it paused.
     """
     if entry.version > 1:
         # Made by a newer version of the integration: can't be read safely
@@ -246,6 +250,14 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             minor_version=2,
         )
         _LOGGER.debug("Migrated E.ON Next entry %s to version 1.2", entry.entry_id)
+    if entry.minor_version < 3:
+        data = {**entry.data}
+        # The Smart Charging switch may have paused the car before pauses were
+        # remembered. The first poll forgets it if it isn't suspended
+        if device_id := data.get(CONF_DEVICE_ID):
+            data[CONF_PAUSED_VEHICLES] = [device_id]
+        hass.config_entries.async_update_entry(entry, data=data, minor_version=3)
+        _LOGGER.debug("Migrated E.ON Next entry %s to version 1.3", entry.entry_id)
     return True
 
 
@@ -382,8 +394,12 @@ async def async_remove_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> 
     """Clear this entry's repair issues when the integration is removed."""
     delete_vehicle_link_issues(hass, entry.entry_id)
     account = entry.data.get(CONF_ACCOUNT_NUMBER)
-    if account:
-        for fuel in ("electricity", "gas"):
+    for fuel in ("electricity", "gas"):
+        ir.async_delete_issue(
+            hass, DOMAIN, tariff_ending_issue_id(entry.entry_id, fuel)
+        )
+        if account:
+            # Earlier versions made the ID from the account number
             ir.async_delete_issue(hass, DOMAIN, tariff_ending_issue_id(account, fuel))
 
 

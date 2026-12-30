@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -222,6 +224,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # writes still in progress.
         self._prefs_version = 0
         self._prefs_writing = 0
+        # The same for the Smart Charging switch's pauses: a poll that overlaps
+        # one may not show it yet, so it mustn't forget the car
+        self._pause_version = 0
+        self._pausing = 0
         # Writes read E.ON's values, change one or both and send them back, so
         # two overlapping writes would each send back the other's stale value.
         # One at a time, from the fresh read to the read-back.
@@ -307,13 +313,34 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """
         return frozenset(self._entry.data.get(CONF_PAUSED_VEHICLES, ()))
 
-    def remember_pause(self, device_id: str) -> None:
-        """Note that the Smart Charging switch is suspending this car."""
+    @contextmanager
+    def pausing(self, device_id: str) -> Iterator[None]:
+        """Note that the Smart Charging switch is suspending this car.
+
+        Held while the request is out. The car is remembered even if it fails,
+        as E.ON may have made the change and the answer been lost.
+        """
         self._store_paused(self.paused_vehicles | {device_id})
+        self._pause_version += 1
+        self._pausing += 1
+        try:
+            yield
+        finally:
+            self._pause_version += 1
+            self._pausing -= 1
 
     def forget_pause(self, device_id: str) -> None:
         """This car has been resumed, or its own switch has taken it over."""
         self._store_paused(self.paused_vehicles - {device_id})
+
+    def _forget_resumed(self, data: dict[str, Any]) -> None:
+        """Forget cars E.ON no longer reports as suspended (resumed elsewhere)."""
+        resumed = {
+            d.get("id")
+            for d in data.get("devices") or []
+            if (d.get("status") or {}).get("isSuspended") is False
+        }
+        self._store_paused(self.paused_vehicles - resumed)
 
     def _store_paused(self, paused: frozenset[str]) -> None:
         if paused == self.paused_vehicles:
@@ -970,6 +997,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         their own and the dispatches again for the new ID.
         """
         prefs_version = self._prefs_version
+        pause_version = self._pause_version
         variables = {"accountNumber": self.account_number}
         data: dict[str, Any] | None = None
         if self.device_id:
@@ -997,6 +1025,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                 # is linked again, the next poll finds it and stores its ID.
                 self.device_id = None
 
+        # Before choosing the car to follow, which stays on a paused one
+        if not self._pausing and pause_version == self._pause_version:
+            self._forget_resumed(data)
         data = self._followed_first(data)
         ev_id = _ev_device(data).get("id")
         if not ev_id:
@@ -1692,7 +1723,9 @@ def delete_vehicle_link_issues(
 
 def vehicle_link_issue_id(entry_id: str, device_id: str | None) -> str:
     """The repair issue raised for this entry when E.ON loses the car."""
-    return f"{ISSUE_VEHICLE_LINK}_{entry_id}_{device_id}"
+    # Diagnostics downloads list issue IDs, so E.ON's ID for the car is hashed
+    car = hashlib.sha256(str(device_id).encode()).hexdigest()[:12]
+    return f"{ISSUE_VEHICLE_LINK}_{entry_id}_{car}"
 
 
 def vehicle_link_problem(ev: dict[str, Any]) -> str | None:

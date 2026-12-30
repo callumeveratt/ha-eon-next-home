@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -32,7 +33,7 @@ def _switch(data, ev_device_id="EV1", device_id="DEV1", linked="EV1"):
         device_info={},
         ev_device_id=ev_device_id,
         paused_vehicles=frozenset(),
-        remember_pause=Mock(),
+        pausing=Mock(return_value=nullcontext()),
         device_id=device_id,
         async_check_shown_vehicle=AsyncMock(return_value=linked),
         async_graphql_mutation=AsyncMock(),
@@ -69,7 +70,7 @@ async def test_turn_off_suspends_then_refreshes() -> None:
     coord.async_graphql_mutation.assert_awaited_once_with(
         MUTATION_SMART_CONTROL, {"deviceId": "EV1", "action": "SUSPEND"}
     )
-    coord.remember_pause.assert_called_once_with("EV1")
+    coord.pausing.assert_called_once_with("EV1")
     coord.async_request_refresh.assert_awaited_once()
     # Shown as off straight away, until fresh data arrives
     assert switch.is_on is False

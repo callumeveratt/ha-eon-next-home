@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 
 import aiohttp
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
@@ -206,16 +207,14 @@ class EonNextEVSmartControlSwitch(
         # service see that E.ON didn't take the change
         verb = "resume" if on else "suspend"
         device_id = await _linked_device_id(self.coordinator, f"{verb} smart charging")
-        if not on:
-            # Before sending: E.ON may make the change and the answer be lost
-            self.coordinator.remember_pause(device_id)
         self._optimistic_on = on
         self.async_write_ha_state()
         try:
-            await self.coordinator.async_graphql_mutation(
-                MUTATION_SMART_CONTROL,
-                {"deviceId": device_id, "action": "UNSUSPEND" if on else "SUSPEND"},
-            )
+            with nullcontext() if on else self.coordinator.pausing(device_id):
+                await self.coordinator.async_graphql_mutation(
+                    MUTATION_SMART_CONTROL,
+                    {"deviceId": device_id, "action": "UNSUSPEND" if on else "SUSPEND"},
+                )
         except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
             self._optimistic_on = None
             self.async_write_ha_state()
@@ -235,22 +234,38 @@ class EonNextEVSmartControlSwitch(
             return False
         try:
             cars = await self.coordinator.async_vehicles_to_resume()
-            for device_id in cars:
-                await self.coordinator.async_graphql_mutation(
-                    MUTATION_SMART_CONTROL,
-                    {"deviceId": device_id, "action": "UNSUSPEND"},
-                )
-                self.coordinator.forget_pause(device_id)
         except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(
                 f"Couldn't resume E.ON smart charging: {err}"
             ) from err
         if not cars:
             return False
-        if self.coordinator.shown_vehicle_id in cars:
+        # One car E.ON refuses mustn't leave the others paused
+        failed: dict[str, Exception] = {}
+        for device_id in cars:
+            try:
+                await self.coordinator.async_graphql_mutation(
+                    MUTATION_SMART_CONTROL,
+                    {"deviceId": device_id, "action": "UNSUSPEND"},
+                )
+            except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
+                failed[device_id] = err
+            else:
+                self.coordinator.forget_pause(device_id)
+        shown = self.coordinator.shown_vehicle_id
+        if shown in cars and shown not in failed:
             self._optimistic_on = True
             self.async_write_ha_state()
         await self.coordinator.async_request_refresh()
+        if failed:
+            data = self.coordinator.data or {}
+            names = {d.get("id"): d.get("name") for d in data.get("devices") or []}
+            raise HomeAssistantError(
+                "Couldn't resume E.ON smart charging: "
+                + "; ".join(
+                    f"{names.get(i) or 'a car'}: {err}" for i, err in failed.items()
+                )
+            ) from next(iter(failed.values()))
         return True
 
 

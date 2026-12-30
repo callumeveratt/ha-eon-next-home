@@ -111,7 +111,7 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Entity | Description |
 |--------|-------------|
 | Boost Charge | Start or cancel an immediate full-rate charge. Only acts on the car shown: E.ON is checked just before, and if it has moved to another car (or has none) nothing is sent, you get an error and the entities are refreshed |
-| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume. Turning it off, like Boost Charge, only acts on the car shown. Turning it on resumes the car this switch suspended, even if the entities have since moved to another, unless that car's own Smart Charging switch has been used since |
+| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume. Turning it off, like Boost Charge, only acts on the car shown. Turning it on resumes the car this switch suspended, even if the entities have since moved to another, unless that car's own Smart Charging switch has been used since or it has been resumed in the E.ON Next app. If E.ON refuses one car, the others are still resumed and the error names the one that wasn't |
 
 ### 🔢 Numbers
 

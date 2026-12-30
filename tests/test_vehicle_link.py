@@ -24,7 +24,10 @@ from custom_components.eon_next_home.const import (
     QUERY_EV_DATA,
     VEHICLE_LINK_BROKEN_STATES,
 )
-from custom_components.eon_next_home.coordinator import vehicle_link_problem
+from custom_components.eon_next_home.coordinator import (
+    vehicle_link_issue_id,
+    vehicle_link_problem,
+)
 
 
 def _ev(state="SMART_CONTROL_CAPABLE", alerts=None, eligible=True):
@@ -182,7 +185,7 @@ async def _update(coord, ev):
 
 
 async def test_repair_raised_and_cleared(hass, coord) -> None:
-    issue_id = f"vehicle_link_problem_{coord._entry.entry_id}_DEV1"
+    issue_id = vehicle_link_issue_id(coord._entry.entry_id, "DEV1")
     registry = ir.async_get(hass)
 
     await _update(coord, _ev("LOST_CONNECTION"))
@@ -208,7 +211,7 @@ async def test_no_repair_when_there_is_no_vehicle(hass, coord) -> None:
     q.assert_awaited_once_with(QUERY_EV_DATA, {"accountNumber": "A-1"})
     assert (
         ir.async_get(hass).async_get_issue(
-            DOMAIN, f"vehicle_link_problem_{coord._entry.entry_id}_DEV1"
+            DOMAIN, vehicle_link_issue_id(coord._entry.entry_id, "DEV1")
         )
         is None
     )
@@ -218,7 +221,7 @@ async def test_repair_removed_with_the_integration(hass, coord) -> None:
     from custom_components.eon_next_home import async_remove_entry
 
     await _update(coord, _ev("LOST_CONNECTION"))
-    issue_id = f"vehicle_link_problem_{coord._entry.entry_id}_DEV1"
+    issue_id = vehicle_link_issue_id(coord._entry.entry_id, "DEV1")
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
     await async_remove_entry(hass, coord._entry)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None

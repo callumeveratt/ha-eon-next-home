@@ -59,7 +59,8 @@ async def async_get_config_entry_diagnostics(
             v
             for k, v in entry.data.items()
             if k in TO_REDACT and isinstance(v, str) and v
-        },
+        }
+        | set(entry.data.get(CONF_PAUSED_VEHICLES, ())),
         key=len,
         reverse=True,
     )
