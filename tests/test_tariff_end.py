@@ -301,10 +301,13 @@ async def test_the_repair_under_the_account_number_is_replaced(
         severity=ir.IssueSeverity.WARNING,
         translation_key="tariff_ending",
     )
+    ir.async_ignore_issue(hass, DOMAIN, old, True)
     await _setup(hass, FakeKraken())
     registry = ir.async_get(hass)
     assert registry.async_get_issue(DOMAIN, old) is None
-    assert registry.async_get_issue(DOMAIN, _issue_id(hass, "gas")) is not None
+    new = registry.async_get_issue(DOMAIN, _issue_id(hass, "gas"))
+    # Ignored before the upgrade, ignored still
+    assert new.dismissed_version is not None
     assert not [i for _, i in registry.issues if ACCOUNT in i]
 
 

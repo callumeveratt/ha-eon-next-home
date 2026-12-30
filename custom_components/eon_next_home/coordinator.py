@@ -55,6 +55,7 @@ from .const import (
     ISSUE_VEHICLE_LINK,
     MIN_SCAN_INTERVAL,
     MUTATION_SET_DEVICE_PREFS,
+    PAUSE_CONFIRM_SECONDS,
     PLAN_CHECK_SECONDS,
     PLAN_CHECKS,
     QUERY_DEVICE_PREFERENCES,
@@ -178,12 +179,21 @@ class GraphQLError(UpdateFailed):
     """E.ON answered the request, but with errors (a rate limit among them)."""
 
 
+class NotSentError(UpdateFailed):
+    """Nothing was sent: requests are paused after a CDN block."""
+
+
 class TokenRefreshError(UpdateFailed):
     """Getting a new token failed: a slow or failing token exchange.
 
     Kept apart from the query it came before (or after a 401), which may never
     have been sent: a token timeout is no reason to split a readings query.
     """
+
+
+# Failures that mean E.ON didn't make a change: it refused it, or it wasn't sent.
+# A lost answer isn't one.
+NOT_APPLIED_ERRORS = (GraphQLError, TokenRefreshError, NotSentError)
 
 
 class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]]):
@@ -228,6 +238,8 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # one may not show it yet, so it mustn't forget the car
         self._pause_version = 0
         self._pausing = 0
+        # Pauses E.ON hasn't reported yet, and until when to wait for it to
+        self._unconfirmed_pauses: dict[str, float] = {}
         # Writes read E.ON's values, change one or both and send them back, so
         # two overlapping writes would each send back the other's stale value.
         # One at a time, from the fresh read to the read-back.
@@ -317,29 +329,50 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
     def pausing(self, device_id: str) -> Iterator[None]:
         """Note that the Smart Charging switch is suspending this car.
 
-        Held while the request is out. The car is remembered even if it fails,
-        as E.ON may have made the change and the answer been lost.
+        Held while the request is out. The car stays remembered if the answer
+        is lost, as E.ON may have made the change, but not if it was refused.
         """
+        already = device_id in self.paused_vehicles
         self._store_paused(self.paused_vehicles | {device_id})
+        self._unconfirmed_pauses[device_id] = time.monotonic() + PAUSE_CONFIRM_SECONDS
         self._pause_version += 1
         self._pausing += 1
         try:
             yield
+        except NOT_APPLIED_ERRORS:
+            if not already:
+                self.forget_pause(device_id)
+            raise
         finally:
             self._pause_version += 1
             self._pausing -= 1
 
     def forget_pause(self, device_id: str) -> None:
         """This car has been resumed, or its own switch has taken it over."""
+        self._unconfirmed_pauses.pop(device_id, None)
         self._store_paused(self.paused_vehicles - {device_id})
 
+    def restore_pause(self, device_id: str) -> None:
+        """Put back a car forgotten for a change E.ON then refused."""
+        self._store_paused(self.paused_vehicles | {device_id})
+
     def _forget_resumed(self, data: dict[str, Any]) -> None:
-        """Forget cars E.ON no longer reports as suspended (resumed elsewhere)."""
-        resumed = {
-            d.get("id")
-            for d in data.get("devices") or []
-            if (d.get("status") or {}).get("isSuspended") is False
-        }
+        """Forget cars E.ON no longer reports as suspended (resumed elsewhere).
+
+        E.ON may be slow to report a new pause, so one it hasn't shown yet is
+        kept for PAUSE_CONFIRM_SECONDS.
+        """
+        resumed = set()
+        for car in data.get("devices") or []:
+            car_id = car.get("id")
+            suspended = (car.get("status") or {}).get("isSuspended")
+            if suspended is True:
+                self._unconfirmed_pauses.pop(car_id, None)
+            elif (
+                suspended is False
+                and time.monotonic() >= self._unconfirmed_pauses.get(car_id, 0.0)
+            ):
+                resumed.add(car_id)
         self._store_paused(self.paused_vehicles - resumed)
 
     def _store_paused(self, paused: frozenset[str]) -> None:
@@ -349,29 +382,24 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         self.hass.config_entries.async_update_entry(self._entry, data=data)
 
     async def async_vehicles_to_resume(self) -> list[str]:
-        """What turning Smart Charging on should resume, read fresh from E.ON.
+        """The cars the switch paused that turning it on should resume.
 
-        The cars the switch paused that are still suspended, and the car shown
-        if it is suspended too. Empty if none the switch paused needs resuming.
-        Cars since resumed elsewhere, or no longer on the account, are
-        forgotten; an answer with no cars at all forgets nothing.
+        Read fresh from E.ON: cars since resumed elsewhere, or no longer on the
+        account, are forgotten. An answer with no cars at all forgets nothing
+        and resumes nothing. A car the switch didn't pause is never included,
+        so one turned off with its own switch stays off.
         """
         listed = await self._async_read_preferences()
         cars = {
-            d["id"]: (d.get("status") or {}).get("isSuspended")
+            d["id"]
             for d in listed.get("devices") or []
             if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
         }
         if not cars:
             return []
-        paused = frozenset(
-            i for i in self.paused_vehicles if i in cars and cars[i] is not False
-        )
-        self._store_paused(paused)
-        if not paused:
-            return []
-        shown = self.shown_vehicle_id
-        return sorted(paused | ({shown} if cars.get(shown) else set()))
+        self._forget_resumed(listed)
+        self._store_paused(self.paused_vehicles & cars)
+        return sorted(self.paused_vehicles)
 
     async def async_set_preferences(
         self, departure_time: str, target_soc: int, device_id: str
@@ -1209,6 +1237,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # Every car's, each with its own repair: the entities can move on from
         # the one with the problem, and ignoring one must not hide another's
         raised = set()
+        # Ignoring the single repair earlier versions raised carries over to the
+        # first car with a problem, which is the one it named
+        ignored = was_ignored(self.hass, f"{ISSUE_VEHICLE_LINK}_{self._entry.entry_id}")
         for car in data.get("devices") or []:
             if car.get("deviceType") != "ELECTRIC_VEHICLES":
                 continue
@@ -1228,6 +1259,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
                     "details": problem,
                 },
             )
+            if ignored:
+                ir.async_ignore_issue(self.hass, DOMAIN, issue_id, True)
+                ignored = False
         delete_vehicle_link_issues(self.hass, self._entry.entry_id, keep=raised)
 
     def _remember_device_id(self, device_id: str) -> None:
@@ -1309,7 +1343,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         """Send a query or mutation, handling tokens, CDN blocks and errors."""
         remaining = self._blocked_until - time.monotonic()
         if remaining > 0:
-            raise UpdateFailed(
+            raise NotSentError(
                 "E.ON Next's CDN is blocking requests; not trying again for "
                 f"{int(remaining // 60) + 1} min"  # pragma: no mutate: int(x / 60) == int(x // 60) for x > 0
             )
@@ -1708,6 +1742,12 @@ def _with_legacy_keys(data: dict[str, Any]) -> dict[str, Any]:
         "vehicleChargingPreferences": prefs,
         "plannedDispatches": dispatches,
     }
+
+
+def was_ignored(hass: HomeAssistant, issue_id: str) -> bool:
+    """Whether the user has ignored this repair."""
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    return issue is not None and issue.dismissed_version is not None
 
 
 def delete_vehicle_link_issues(

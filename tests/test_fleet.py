@@ -21,7 +21,7 @@ from custom_components.eon_next_home.const import (
     MUTATION_SMART_CONTROL,
     QUERY_DISPATCHES,
 )
-from custom_components.eon_next_home.coordinator import fleet_cars
+from custom_components.eon_next_home.coordinator import GraphQLError, fleet_cars
 from custom_components.eon_next_home.fleet import (
     FleetBoostCharge,
     FleetReadyBy,
@@ -553,8 +553,7 @@ async def test_a_poll_clears_the_shown_switch_state(make_coord) -> None:
 @pytest.mark.parametrize("turn", ["async_turn_on", "async_turn_off"])
 async def test_a_cars_own_switch_takes_over_from_the_accounts(make_coord, turn) -> None:
     coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2"))
-    with coord.pausing("CAR2"):
-        pass
+    coord.restore_pause("CAR2")
     switch = FleetSmartCharging(coord, _car("CAR2"), [])
     switch.async_write_ha_state = lambda: None
     with (
@@ -567,8 +566,7 @@ async def test_a_cars_own_switch_takes_over_from_the_accounts(make_coord, turn) 
 
 async def test_a_cars_own_pause_counts_even_if_the_answer_is_lost(make_coord) -> None:
     coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2"))
-    with coord.pausing("CAR2"):
-        pass
+    coord.restore_pause("CAR2")
     switch = FleetSmartCharging(coord, _car("CAR2"), [])
     switch.async_write_ha_state = lambda: None
     with (
@@ -579,3 +577,20 @@ async def test_a_cars_own_pause_counts_even_if_the_answer_is_lost(make_coord) ->
     ):
         await switch.async_turn_off()
     assert coord.paused_vehicles == frozenset()
+
+
+@pytest.mark.parametrize("refused, kept", [(True, True), (False, False)])
+async def test_a_refused_turn_off_keeps_the_accounts_pause(
+    make_coord, refused, kept
+) -> None:
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2"))
+    coord.restore_pause("CAR2")
+    switch = FleetSmartCharging(coord, _car("CAR2"), [])
+    switch.async_write_ha_state = lambda: None
+    error = GraphQLError("no") if refused else TimeoutError()
+    with (
+        patch.object(coord, "async_graphql_mutation", AsyncMock(side_effect=error)),
+        pytest.raises(HomeAssistantError),
+    ):
+        await switch.async_turn_off()
+    assert coord.paused_vehicles == ({"CAR2"} if kept else frozenset())

@@ -69,6 +69,7 @@ from .coordinator import (
     GraphQLError,
     RidesOutBlips,
     TokenRefreshError,
+    was_ignored,
 )
 
 if TYPE_CHECKING:
@@ -351,9 +352,9 @@ class EonNextTariffCoordinator(
         """
         issue_id = tariff_ending_issue_id(self._ev._entry.entry_id, fuel)
         # Earlier versions made the ID from the account number
-        ir.async_delete_issue(
-            self.hass, DOMAIN, tariff_ending_issue_id(self.account_number, fuel)
-        )
+        old_id = tariff_ending_issue_id(self.account_number, fuel)
+        ignored = was_ignored(self.hass, old_id)
+        ir.async_delete_issue(self.hass, DOMAIN, old_id)
         now = dt_util.utcnow()
         if (
             tariff
@@ -375,6 +376,8 @@ class EonNextTariffCoordinator(
                     "last_day": f"{last_day.day} {last_day:%B %Y}",
                 },
             )
+            if ignored:
+                ir.async_ignore_issue(self.hass, DOMAIN, issue_id, True)
         else:
             ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 

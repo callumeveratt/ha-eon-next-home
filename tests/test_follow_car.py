@@ -31,6 +31,7 @@ from custom_components.eon_next_home.const import (
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     DOMAIN,
     EVENT_PLAN_CHANGED,
+    PAUSE_CONFIRM_SECONDS,
     QUERY_DEVICE_PREFERENCES,
     QUERY_DISPATCHES,
 )
@@ -695,8 +696,8 @@ def _paused(car, state="SMART_CONTROL_OFF", suspended=True):
 
 
 def _pause(coord, car):
-    with coord.pausing(car):
-        pass
+    """Paused from the switch, and since reported by E.ON."""
+    coord.restore_pause(car)
 
 
 def _resumed(mutate):
@@ -736,16 +737,17 @@ async def test_turning_the_switch_back_on_resumes_the_car_it_paused(
     assert not switch.assumed_state
 
 
-async def test_turning_on_also_resumes_the_car_shown_if_suspended(
+async def test_turning_on_leaves_a_car_its_own_switch_turned_off(
     make_coord,
 ) -> None:
+    # The Skoda, shown, was turned off with its own switch; the Tesla by this one
     coord = _on(make_coord, "S-409a", SKODA, TESLA)
-    _pause(coord, "T-3df0")
+    coord.restore_pause("T-3df0")
     switch, mutate = await _switch(
         coord, True, {"devices": [_paused(SKODA), _paused(TESLA)]}
     )
-    assert _resumed(mutate) == [("S-409a", "UNSUSPEND"), ("T-3df0", "UNSUSPEND")]
-    assert switch.is_on is True and switch.assumed_state
+    assert _resumed(mutate) == [("T-3df0", "UNSUSPEND")]
+    assert not switch.assumed_state
 
 
 async def test_a_car_resumed_elsewhere_is_forgotten(make_coord) -> None:
@@ -828,6 +830,80 @@ async def test_a_poll_forgets_a_car_resumed_elsewhere(make_coord) -> None:
     out = await _poll(coord, _tesla("LOST_CONNECTION"), SKODA)
     assert coord.paused_vehicles == frozenset()
     assert out["devices"][0]["id"] == "S-409a"
+
+
+async def test_a_new_pause_waits_for_e_on_to_report_it(make_coord, freezer) -> None:
+    coord = _on(make_coord, "T-3df0")
+    with coord.pausing("T-3df0"):
+        pass
+    # E.ON is slow: neither a poll nor turning straight back on forgets it
+    await _poll(coord, TESLA, SKODA)
+    assert coord.paused_vehicles == {"T-3df0"}
+    _, mutate = await _switch(coord, True, {"devices": [TESLA, SKODA]})
+    assert _resumed(mutate) == [("T-3df0", "UNSUSPEND")]
+
+    # Never reported: forgotten once the wait is up
+    with coord.pausing("T-3df0"):
+        pass
+    freezer.tick(PAUSE_CONFIRM_SECONDS + 1)
+    await _poll(coord, TESLA, SKODA)
+    assert coord.paused_vehicles == frozenset()
+
+
+async def test_once_reported_a_resume_is_believed_at_once(make_coord) -> None:
+    coord = _on(make_coord, "T-3df0")
+    with coord.pausing("T-3df0"):
+        pass
+    await _poll(coord, _paused(TESLA), SKODA)
+    await _poll(coord, TESLA, SKODA)
+    assert coord.paused_vehicles == frozenset()
+
+
+@pytest.mark.parametrize(
+    "error, kept",
+    [
+        (coord_mod.GraphQLError("no"), False),
+        (coord_mod.NotSentError("paused"), False),
+        (UpdateFailed("Timed out waiting for E.ON Next"), True),
+    ],
+)
+async def test_a_refused_pause_isnt_remembered(make_coord, error, kept) -> None:
+    coord = _on(make_coord, "T-3df0", TESLA)
+    with pytest.raises(HomeAssistantError):
+        await _switch(coord, False, {"devices": [TESLA]}, error=error)
+    assert coord.paused_vehicles == ({"T-3df0"} if kept else frozenset())
+    # One already remembered is kept either way
+    coord.restore_pause("T-3df0")
+    with pytest.raises(HomeAssistantError):
+        await _switch(coord, False, {"devices": [TESLA]}, error=error)
+    assert coord.paused_vehicles == {"T-3df0"}
+
+
+async def test_an_ignored_link_repair_stays_ignored(hass, make_coord) -> None:
+    coord = _on(make_coord, "S-409a")
+    entry_id = coord._entry.entry_id
+    old = f"vehicle_link_problem_{entry_id}"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        old,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="vehicle_link_problem",
+    )
+    ir.async_ignore_issue(hass, DOMAIN, old, True)
+    coord._update_vehicle_link_issue(
+        {"devices": [_skoda("LOST_CONNECTION"), _tesla("LOST_CONNECTION")]}
+    )
+    registry = ir.async_get(hass)
+
+    def dismissed(car):
+        issue_id = coord_mod.vehicle_link_issue_id(entry_id, car)
+        return registry.async_get_issue(DOMAIN, issue_id).dismissed_version
+
+    assert dismissed("S-409a") is not None
+    assert dismissed("T-3df0") is None
+    assert registry.async_get_issue(DOMAIN, old) is None
 
 
 async def test_a_poll_during_a_pause_request_forgets_nothing(make_coord) -> None:
