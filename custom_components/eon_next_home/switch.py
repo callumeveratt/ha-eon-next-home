@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import nullcontext
+from typing import Any
 
 import aiohttp
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
@@ -187,6 +188,17 @@ class EonNextEVSmartControlSwitch(
     def assumed_state(self) -> bool:
         """Tell HA we use optimistic state so it renders correctly."""
         return self._optimistic_on is not None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """The cars this switch has paused: they may not be the one shown."""
+        data = self.coordinator.data or {}
+        names = {d.get("id"): d.get("name") for d in data.get("devices") or []}
+        return {
+            "paused_vehicles": sorted(
+                names.get(i) or i for i in self.coordinator.paused_vehicles
+            )
+        }
 
     def _handle_coordinator_update(self) -> None:
         """Clear optimistic state when fresh data arrives."""

@@ -111,9 +111,10 @@ NAMELESS = {**_car(None, "Unknown", MANAGED), "id": None}
         (AWAY, "LOST_CONNECTION", [], "T-3df0"),
         # Neither, and the Tesla is there, or doesn't say it's away: stay
         (READY, READY, [], "T-3df0"),
-        # Neither, and the Tesla is suspended or out of contact: the ready one
-        ("LOST_CONNECTION", READY, [], "S-409a"),
-        ("AUTHENTICATION_FAILED", READY, [], "S-409a"),
+        # A broken link stays on screen, so its sensor stays on
+        ("LOST_CONNECTION", READY, [], "T-3df0"),
+        ("AUTHENTICATION_FAILED", READY, [], "T-3df0"),
+        # Neither, and the Tesla is suspended: the ready one
         ("SMART_CONTROL_OFF", READY, [], "S-409a"),
         ("SMART_CONTROL_OFF", AWAY, [], "T-3df0"),
         (None, READY, [], "T-3df0"),
@@ -831,9 +832,10 @@ async def test_a_poll_forgets_a_car_resumed_elsewhere(make_coord) -> None:
     _pause(coord, "T-3df0")
     await _poll(coord, _paused(TESLA), SKODA)
     assert coord.paused_vehicles == {"T-3df0"}
-    # Resumed in the E.ON app, then out of contact: not held as paused any more
-    out = await _poll(coord, _tesla("LOST_CONNECTION"), SKODA)
+    # Resumed in the E.ON app, then paused there again: not the switch's any more
+    await _poll(coord, TESLA, SKODA)
     assert coord.paused_vehicles == frozenset()
+    out = await _poll(coord, _paused(TESLA), SKODA)
     assert out["devices"][0]["id"] == "S-409a"
 
 
@@ -906,8 +908,8 @@ async def test_an_ignored_link_repair_stays_ignored(hass, make_coord) -> None:
         issue_id = coord_mod.vehicle_link_issue_id(entry_id, car)
         return registry.async_get_issue(DOMAIN, issue_id).dismissed_version
 
-    assert dismissed("S-409a") is not None
-    assert dismissed("T-3df0") is None
+    # Two cars: no telling which it was for
+    assert dismissed("S-409a") is None and dismissed("T-3df0") is None
     assert registry.async_get_issue(DOMAIN, old) is None
 
 
@@ -1013,3 +1015,40 @@ async def test_any_dropped_token_refresh_is_a_token_error(make_coord, failure) -
         pytest.raises(coord_mod.TokenRefreshError),
     ):
         await coord._do_token_refresh()
+
+
+async def test_an_ignored_link_repair_carries_over_with_one_car(
+    hass, make_coord
+) -> None:
+    coord = _on(make_coord, "T-3df0")
+    entry_id = coord._entry.entry_id
+    old = f"vehicle_link_problem_{entry_id}"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        old,
+        is_fixable=False,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="vehicle_link_problem",
+    )
+    ir.async_ignore_issue(hass, DOMAIN, old, True)
+    coord._update_vehicle_link_issue({"devices": [_tesla("LOST_CONNECTION")]})
+    issue_id = coord_mod.vehicle_link_issue_id(entry_id, "T-3df0")
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id).dismissed_version
+
+
+def test_a_suspended_car_with_an_alert_stays_on_screen() -> None:
+    alerted = {**_tesla("SMART_CONTROL_OFF"), "alerts": [{"message": "Reconnect"}]}
+    data = {"devices": [alerted, SKODA]}
+    assert coord_mod._car_to_follow(data, "T-3df0") == "T-3df0"
+
+
+async def test_the_switch_names_the_cars_it_paused(make_coord) -> None:
+    coord = _on(make_coord, "S-409a", SKODA, TESLA)
+    switch = EonNextEVSmartControlSwitch(coord)
+    assert switch.extra_state_attributes == {"paused_vehicles": []}
+    _pause(coord, "T-3df0")
+    _pause(coord, "GONE")
+    assert switch.extra_state_attributes == {
+        "paused_vehicles": ["GONE", "Tesla Model 3"]
+    }

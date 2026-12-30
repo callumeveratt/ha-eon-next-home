@@ -1263,12 +1263,18 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         # Every car's, each with its own repair: the entities can move on from
         # the one with the problem, and ignoring one must not hide another's
         raised = set()
-        # Ignoring the single repair earlier versions raised carries over to the
-        # first car with a problem, which is the one it named
-        ignored = was_ignored(self.hass, f"{ISSUE_VEHICLE_LINK}_{self._entry.entry_id}")
-        for car in data.get("devices") or []:
-            if car.get("deviceType") != "ELECTRIC_VEHICLES":
-                continue
+        cars = [
+            d
+            for d in data.get("devices") or []
+            if d.get("deviceType") == "ELECTRIC_VEHICLES"
+        ]
+        # Ignoring the single repair earlier versions raised carries over only
+        # on a one-car account: it doesn't keep which car it was for across a
+        # restart, and another car's problem mustn't start out ignored
+        ignored = len(cars) == 1 and was_ignored(
+            self.hass, f"{ISSUE_VEHICLE_LINK}_{self._entry.entry_id}"
+        )
+        for car in cars:
             if not (problem := vehicle_link_problem(car)):
                 continue
             issue_id = vehicle_link_issue_id(self._entry.entry_id, car.get("id"))
@@ -1287,7 +1293,6 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
             )
             if ignored:
                 ir.async_ignore_issue(self.hass, DOMAIN, issue_id, True)
-                ignored = False
         delete_vehicle_link_issues(self.hass, self._entry.entry_id, keep=raised)
 
     def _remember_device_id(self, device_id: str) -> None:
@@ -1477,18 +1482,20 @@ def _car_to_follow(
     """The car the EV entities follow: normally the one E.ON is smart charging.
 
     That's the one car whose charging E.ON is managing now. With none, and the
-    car shown away, unplugged, suspended or out of contact, it's the one car
-    that's plugged in and ready: E.ON may never plan for it, and that's when its
-    state matters. A car suspended from the Smart Charging switch (in paused)
-    isn't left for that, so the switch stays on the car it paused. Otherwise it
+    car shown away, unplugged or suspended, it's the one car that's plugged in
+    and ready: E.ON may never plan for it, and that's when its state matters. A
+    suspended car isn't left if the Smart Charging switch paused it (in paused),
+    so the switch stays on it, or if E.ON reports a problem with its link, so the
+    Vehicle Link Problem sensor doesn't clear while it's still broken. Otherwise it
     stays on the car shown, so the entities don't jump when a car is unplugged.
     Until one is shown, that's E.ON's first. A car without an ID can't be followed.
     """
-    states = {
-        d["id"]: (d.get("status") or {}).get("currentState")
+    cars = {
+        d["id"]: d
         for d in data.get("devices") or []
         if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
     }
+    states = {i: (d.get("status") or {}).get("currentState") for i, d in cars.items()}
     if shown not in states:
         shown = next(iter(states), None)
     managed = [i for i, s in states.items() if s in SMART_CONTROL_MANAGED_STATES]
@@ -1496,8 +1503,9 @@ def _car_to_follow(
         return managed[0]
     state = states.get(shown)
     absent = state == SMART_CONTROL_NOT_AVAILABLE or (
-        shown not in paused
-        and state in (SMART_CONTROL_OFF, *VEHICLE_LINK_BROKEN_STATES)
+        state == SMART_CONTROL_OFF
+        and shown not in paused
+        and not vehicle_link_problem(cars[shown])
     )
     if not managed and absent:
         ready = [i for i, s in states.items() if s == SMART_CONTROL_CAPABLE]
