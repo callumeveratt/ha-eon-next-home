@@ -71,14 +71,18 @@ def _float(value: Any) -> float | None:
 
 
 def _kwh(energy: dict[str, Any] | None) -> float | None:
-    """An Energy object ({value, unit}) in kWh, or None if it can't be read."""
+    """An Energy object ({value, unit}) in kWh, or None if it can't be read.
+
+    Never below 0: E.ON can give a negative figure for a session that added
+    nothing while the battery's level fell, and later correct it to 0.
+    """
     if not energy:
         return None
     value = _float(energy.get("value"))
     factor = _TO_KWH.get(energy.get("unit") or "KILOWATT_HOUR")
     if value is None or factor is None:
         return None
-    return round(value * factor, 3)
+    return round(max(0.0, value * factor), 3)
 
 
 def parse_sessions(data: dict[str, Any]) -> list[dict[str, Any]]:
