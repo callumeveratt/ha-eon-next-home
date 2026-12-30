@@ -10,7 +10,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Any
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -142,6 +142,30 @@ class EonNextChargingHistoryCoordinator(
             update_interval=timedelta(minutes=HISTORY_SCAN_INTERVAL),
         )
         self._ev = ev
+        self._asked_for: str | None = None  # Last car fetched again for
+
+    @callback
+    def follow_car(self) -> None:
+        """Show another car's sessions as soon as the EV entities move to it.
+
+        A listener on the EV coordinator. Every car's sessions are fetched
+        together, so E.ON is only asked again (once) about a car added since.
+        """
+        if not self.data:
+            return
+        car, fleet = self._ev.shown_vehicle_id, self.data["fleet_sessions"]
+        sessions = self._shown_sessions(fleet)
+        if sessions != self.data["sessions"]:
+            self.data = {**self.data, "sessions": sessions}
+            self.async_update_listeners()
+        if car != self._asked_for and all(c["id"] != car for c in fleet):
+            self._asked_for = car
+            self.hass.async_create_task(self.async_request_refresh())
+
+    def _shown_sessions(self, fleet: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """The sessions of the car the EV entities show."""
+        car = self._ev.shown_vehicle_id
+        return next((c["sessions"] for c in fleet if c["id"] == car), [])
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -157,15 +181,16 @@ class EonNextChargingHistoryCoordinator(
                 timedelta(minutes=HISTORY_SCAN_INTERVAL),
             )
         self._note_good_poll()
+        # Each car's own sessions (the query already lists every car). A list
+        # with an "id" field, not a dict keyed by ID, so diagnostics redacts
+        # the car's device ID like everywhere else
+        fleet = [
+            {"id": d["id"], "sessions": parse_sessions({"devices": [d]})}
+            for d in data.get("devices") or []
+            if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
+        ]
         return {
-            "sessions": parse_sessions(data),
+            "sessions": self._shown_sessions(fleet),
             "completed": parse_completed(data, dt_util.utcnow()),
-            # Each car's own sessions (the query already lists every car). A
-            # list with an "id" field, not a dict keyed by ID, so diagnostics
-            # redacts the car's device ID like everywhere else
-            "fleet_sessions": [
-                {"id": d["id"], "sessions": parse_sessions({"devices": [d]})}
-                for d in data.get("devices") or []
-                if d.get("deviceType") == "ELECTRIC_VEHICLES" and d.get("id")
-            ],
+            "fleet_sessions": fleet,
         }

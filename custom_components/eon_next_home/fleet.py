@@ -1,8 +1,8 @@
 """Each car's own device and controls, for accounts with two or more EVs.
 
 E.ON Next can hold several cars on one account and smart-charges whichever is
-plugged in. The integration's original EV entities follow one car (the first
-E.ON lists); with two or more cars, each also gets its own device here.
+plugged in. The integration's original EV entities follow one car (the one
+E.ON is smart charging); with two or more cars, each also gets its own device here.
 
 Each control writes to one car only, by its own E.ON device ID, using the same
 E.ON calls as the integration's original controls (setDevicePreferences,

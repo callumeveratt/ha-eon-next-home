@@ -82,7 +82,7 @@
     },
     "vehicle_link_problem": {
       "title": "E.ON Next can't smart-charge {vehicle}",
-      "description": "E.ON Next reports a problem with its link to {vehicle}: {details}.\n\nUntil it is fixed E.ON won't plan any smart charging. Open the E.ON Next Home app and reconnect the vehicle (you may need to sign in to the car maker's account again). This message clears by itself once E.ON reports the link is working."
+      "description": "E.ON Next reports a problem with its link to {vehicle}: {details}.\n\nUntil it is fixed E.ON won't plan any smart charging for this car. Open the E.ON Next Home app and reconnect the vehicle (you may need to sign in to the car maker's account again). This message clears by itself once E.ON reports the link is working."
     }
   },
   "services": {
@@ -92,7 +92,7 @@
       "fields": {
         "expected_vehicle_id": {
           "name": "Expected vehicle ID",
-          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor while E.ON Next is linked to that car."
+          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor or, with two or more cars, of that car's own Smart Charge sensor."
         },
         "config_entry_id": {
           "name": "E.ON Next account",
@@ -118,7 +118,7 @@
       "fields": {
         "expected_vehicle_id": {
           "name": "Expected vehicle ID",
-          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor while E.ON Next is linked to that car."
+          "description": "Only change this car: if E.ON Next is linked to a different car, or none, nothing is changed. Use the vehicle_id attribute of the Vehicle sensor or, with two or more cars, of that car's own Smart Charge sensor."
         },
         "config_entry_id": {
           "name": "E.ON Next account",

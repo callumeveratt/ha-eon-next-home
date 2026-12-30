@@ -137,7 +137,7 @@ async def test_a_failed_plan_read_keeps_that_cars_last_plan(make_coord) -> None:
     assert {c["id"]: c["plan"] for c in fleet} == {
         "DEV1": [],
         "CAR2": kept,
-        "CAR3": [],
+        "CAR3": None,  # Never read, which isn't the same as no plan
     }
 
 

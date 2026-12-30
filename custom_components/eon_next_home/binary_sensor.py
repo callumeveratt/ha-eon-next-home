@@ -443,6 +443,8 @@ class EonNextNoPlanBinarySensor(
         self._seen: dict[str, Any] | None = (
             None  # pragma: no mutate: no coordinator data is "" either
         )
+        # The car the wait is for: another car starts afresh
+        self._car: str | None = None
 
     def _check(self) -> dict[str, Any]:
         """Whether the car is waiting for a plan, and what that's judged on."""
@@ -484,6 +486,13 @@ class EonNextNoPlanBinarySensor(
             self._unsub_wake = None
         fresh = self.coordinator.data is not self._seen
         self._seen = self.coordinator.data
+        car = _ev_device(self.coordinator.data).get("id")
+        if car != self._car:
+            # Another car's wait isn't this one's
+            self._car = car
+            self._since = self._confirmed = (
+                None  # pragma: no mutate: None and "" are both falsy
+            )
         if not self._check()["waiting"]:
             self._since = self._confirmed = (
                 None  # pragma: no mutate: None and "" are both falsy

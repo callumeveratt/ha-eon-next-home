@@ -2377,7 +2377,7 @@ async def test_two_switch_actions_reach_eon_one_after_the_other(
 
     coordinator = "custom_components.eon_next_home.coordinator.EonNextEVCoordinator"
     with (
-        patch(f"{coordinator}.async_linked_vehicle_id", AsyncMock(return_value="d1")),
+        patch(f"{coordinator}.async_check_shown_vehicle", AsyncMock(return_value="d1")),
         patch(f"{coordinator}.async_graphql_mutation", slow_mutation),
         patch(f"{coordinator}.async_request_refresh", AsyncMock()),
     ):

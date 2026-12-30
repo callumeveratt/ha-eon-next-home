@@ -79,10 +79,11 @@ class EonNextEVReadyByTime(CoordinatorEntity[EonNextEVCoordinator], TimeEntity):
     async def async_set_value(self, value: time) -> None:
         """Write the new ready-by time to E.ON Next and confirm it was kept.
 
-        The target charge E.ON holds is read fresh and sent back unchanged.
+        The target charge E.ON holds is read fresh and sent back unchanged. If
+        E.ON has moved to another car than the one shown, nothing is sent.
         """
         ready_by = value.strftime("%H:%M")
         _LOGGER.debug("Setting ready-by time to %s", ready_by)
-        await self.coordinator.async_set_charge_preferences(ready_by=ready_by)
+        await self.coordinator.async_set_shown_preferences(ready_by=ready_by)
         # E.ON re-plans after a change; pick the new slots up
         await self.coordinator.async_request_refresh()

@@ -99,7 +99,7 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 | Smart Charging Scheduled | Whether dispatch windows are currently planned |
 | Smart Charge Slot Active | On only while now is inside one of the planned slots (so gaps between split slots read as off). Switches exactly at each slot boundary. Attributes `current_slot_end`, `next_slot_start` |
 | Smart Charge Plan Late | On when E.ON's planned charging finishes after the ready-by time, so the car won't be ready in time (changing the target charge and back usually makes E.ON plan again). The deadline is the first ready-by time after the plan's first slot starts, using that day's time. Off when nothing is planned; unknown if E.ON holds no ready-by times. Attributes `plan_end`, `ready_by` and `minutes_late` |
-| Smart Charge No Plan | On when the car is plugged in and below its target but E.ON has planned nothing for 15 minutes (it usually plans within a few), so it won't charge. The target is the one for the next ready-by time, capped at the car's own charge limit, so a car that's already full doesn't count. Unknown if E.ON doesn't report the car's charge or holds no target. Changing the target charge and back (the `replan` action) usually makes E.ON plan. Only a poll made once the 15 minutes are up can turn it on (it asks for one then), so it never acts on data from before E.ON had time to plan. Attributes `state_of_charge` (as E.ON last heard it, with `state_of_charge_at`), `target_charge`, `car_charge_limit` and `waiting_since` |
+| Smart Charge No Plan | On when the car is plugged in and below its target but E.ON has planned nothing for 15 minutes (it usually plans within a few), so it won't charge. The target is the one for the next ready-by time, capped at the car's own charge limit, so a car that's already full doesn't count. Unknown if E.ON doesn't report the car's charge or holds no target. Changing the target charge and back (the `replan` action) usually makes E.ON plan. Only a poll made once the 15 minutes are up can turn it on (it asks for one then), so it never acts on data from before E.ON had time to plan. With two or more cars it only watches the one shown: if both are plugged in and E.ON takes on one, it says nothing about the other. Attributes `state_of_charge` (as E.ON last heard it, with `state_of_charge_at`), `target_charge`, `car_charge_limit` and `waiting_since` |
 | Smart Charge Device Active | Whether the Kraken device is registered and live |
 | Vehicle Link Problem | On when E.ON reports a problem with its link to the car: one of its alert messages, a lost connection or a failed authorisation with the car maker. Until it's fixed E.ON plans no charging. Attributes `details`, `alerts` (message and time) and `reauthentication_supported`. A repair also appears under Settings → Repairs while it's on |
 | Ready For Smart Charging | On when E.ON can smart-charge the car now: home, plugged in and controllable (`smart_control_capable`, `smart_control_in_progress` or `boosting`). Off when the app would show the car as unplugged or unavailable, even before any slot is planned. Unknown if E.ON doesn't report a state |
@@ -110,8 +110,8 @@ On time-of-use tariffs such as Next Drive, the current rate changes at the exact
 
 | Entity | Description |
 |--------|-------------|
-| Boost Charge | Start or cancel an immediate full-rate charge. Goes to the car E.ON reports as linked at that moment (read just before, not taken from the last poll); with no car linked it does nothing |
-| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume. Like Boost Charge, it acts on the car E.ON reports as linked at that moment |
+| Boost Charge | Start or cancel an immediate full-rate charge. Only acts on the car shown: E.ON is checked just before, and if it has moved to another car (or has none) nothing is sent, you get an error and the entities are refreshed |
+| Smart Charging | On while E.ON smart-controls the car (normal). Turn off to suspend smart control, the same as pausing it in the E.ON Next app, e.g. while you're away or want to charge on your own terms. Turn back on to resume. Like Boost Charge, it only acts on the car shown |
 
 ### 🔢 Numbers
 
@@ -129,7 +129,7 @@ E.ON keeps the target charge and ready-by time together, so changing one sends t
 
 ### 🚗 Two or more cars
 
-The E.ON Next app can hold more than one car on an account, and E.ON smart-charges whichever one is plugged in. The entities above follow one car: the first E.ON lists. Once the account has two or more cars, every car also gets its own device, **E.ON _make model_** (numbered, in order of E.ON device ID, if two cars share a make and model), with:
+The E.ON Next app can hold more than one car on an account, and E.ON smart-charges whichever one is plugged in. The entities above and the actions follow one car: the one E.ON is smart charging. They move to it by themselves, and stay on it after it's unplugged until E.ON takes on another car or the only other one ready is plugged in. If two cars are plugged in at once and E.ON is charging neither, they stay on the one shown. Once the account has two or more cars, every car also gets its own device, **E.ON _make model_** (numbered, in order of E.ON device ID, if two cars share a make and model), with:
 
 | Entity | Description |
 |--------|-------------|
@@ -151,9 +151,9 @@ A car added to the account later gets its device after the next poll, with no re
 | `eon_next_home.set_charge_preferences` | Sets the target charge (`target_charge`, 10–100% in steps of 5), the ready-by time (`ready_by`, hours and minutes: seconds are dropped) or both in one call, then checks E.ON kept them. A value you leave out stays as E.ON holds it. Returns what E.ON now holds, with the `vehicle_id` of the car it went to |
 | `eon_next_home.replan` | Asks E.ON to plan the charging again by moving the target charge 5% and straight back, the same trick that works by hand in the app when E.ON's slots don't line up with the ready-by time. Returns what E.ON holds afterwards, with the `vehicle_id` of the car it went to. Refuses if E.ON holds no charging preferences, rather than creating some. If the target changes in the meantime (set in the E.ON Next app, say), the replan stops with an error and keeps that target: before the nudge, nothing is sent; after it, the old target isn't put back over the new one (unless the new one is the nudged value itself, which can't be told apart from the nudge). Either way the change itself makes E.ON plan again |
 
-To make sure the settings only ever go to a particular car, pass its ID as `expected_vehicle_id` to either action. E.ON is checked just before every write, including both steps of a replan, and if it's linked to another car (or none) the action stops without changing anything. Each car's ID is the `vehicle_id` attribute of the Vehicle sensor while E.ON is linked to that car: with two cars on one account, link each in the E.ON Next app once to note its ID. If E.ON switches car between the two steps of a replan, the first car is left 5% off its target and the action's error says so.
+To make sure the settings only ever go to a particular car, pass its ID as `expected_vehicle_id` to either action. E.ON is checked just before every write, including both steps of a replan, and if it's linked to another car (or none) the action stops without changing anything. Each car's ID is the `vehicle_id` attribute of the Vehicle sensor or, with two or more cars, of that car's own Smart Charge sensor. If E.ON stops listing the car between the two steps of a replan, it's left 5% off its target and the action's error says so.
 
-Without it, both actions write to the car E.ON reports as linked at that moment, read just before the write, rather than the one seen at the last poll, and with no car linked they change nothing. A replan sends both steps to the car it first found, with or without `expected_vehicle_id`, so a switch part-way through can never send one car's target to the other. With `wait_for_plan`, the plan waited for is that of the car written to.
+Without it, both actions write to the car E.ON is smart charging at that moment, read just before the write, rather than the one seen at the last poll (if it isn't charging one, the car the entities follow), and with no car linked they change nothing. A replan sends both steps to the car it first found, with or without `expected_vehicle_id`, so a switch part-way through can never send one car's target to the other. With `wait_for_plan`, the plan waited for is that of the car written to.
 
 Both take an optional `config_entry_id`, only needed if you have more than one E.ON Next account set up. For example, to charge to 100% by 04:00:
 
@@ -182,7 +182,7 @@ Both also take `wait_for_plan`. With it on, the action waits for E.ON to re-plan
 
 ### 📣 Events
 
-`eon_next_home_plan_changed` fires whenever a poll finds E.ON's planned charging slots have changed: a slot added, removed or moved. A slot whose kWh alone changes doesn't count, as E.ON recalculates that as the car charges, and nor does a slot finishing, as E.ON drops each slot from the plan once it's over. A plan that is suddenly emptied is only announced once the next poll finds it empty too, as E.ON clears the old slots before adding new ones; so a cleared plan is announced a poll later than other changes. The event data has `start`, `end`, `energy_kwh` and `slots` (as `wait_for_plan` returns them), the same as `previous_start`, `previous_end`, `previous_energy_kwh` and `previous_slots`, and `vehicle`, `device_id` and `config_entry_id`. Nothing fires on the first poll or when E.ON switches to another car.
+`eon_next_home_plan_changed` fires whenever a poll finds E.ON's planned charging slots have changed: a slot added, removed or moved. A slot whose kWh alone changes doesn't count, as E.ON recalculates that as the car charges, and nor does a slot finishing, as E.ON drops each slot from the plan once it's over. A plan that is suddenly emptied is only announced once the next poll finds it empty too, as E.ON clears the old slots before adding new ones; so a cleared plan is announced a poll later than other changes. The event data has `start`, `end`, `energy_kwh` and `slots` (as `wait_for_plan` returns them), the same as `previous_start`, `previous_end`, `previous_energy_kwh` and `previous_slots`, and `vehicle`, `device_id` and `config_entry_id`. Nothing fires on the first poll. When the entities move to another car, its plan is compared with the last one seen for that car.
 
 `eon_next_home_preferences_changed` fires whenever the target charge or ready-by time changes. `changed_by` says who changed it:
 
@@ -205,7 +205,7 @@ actions:
       ready_by: "04:00"
 ```
 
-`expected_vehicle_id` keeps this to the car that changed. The action sets the car E.ON lists first, so with several cars a change to another one stops it before anything is sent; that car's own Target Charge and Ready By controls set it instead.
+`expected_vehicle_id` keeps this to the car that changed. The action sets the car the entities follow, so with several cars a change to another one stops it before anything is sent; that car's own Target Charge and Ready By controls set it instead.
 
 ---
 
@@ -433,7 +433,7 @@ The imported electricity and gas statistics stay in your history after removal, 
 - EV data is polled on a configurable interval (default **15 minutes**, minimum 2 minutes). Tariffs are refreshed hourly, meter readings as each day's are due (see above) and meter details (make, model, firmware) once a day
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
-- **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged, E.ON changes its plan or the target charge or ready-by time is set from Home Assistant, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval
+- **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged, the entities move to another car, E.ON changes its plan or the target charge or ready-by time is set from Home Assistant, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval
 - Setting the **Target Charge** or **Ready By** entities (or the `set_charge_preferences` action) writes back to the API immediately via the `setDevicePreferences` mutation, then reads the preferences back to confirm E.ON kept them
 - Authentication exchanges your API key for short-lived Kraken access tokens (≈1 hour), which are renewed automatically
 - If E.ON Next rejects the API key (e.g. it was replaced by generating a new one), Home Assistant will prompt you to enter the new key

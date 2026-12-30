@@ -7,7 +7,7 @@ import logging
 import aiohttp
 from homeassistant.components.switch import SwitchDeviceClass, SwitchEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -222,18 +222,17 @@ class EonNextEVSmartControlSwitch(
 
 
 async def _linked_device_id(coordinator: EonNextEVCoordinator, what: str) -> str:
-    """The car E.ON reports as linked right now, read fresh rather than polled.
+    """The car shown, checked fresh: E.ON must still be on it.
 
-    With two cars on one account, the car seen at the last poll may not be the
-    one linked now, and a command sent to it would act on the other car. what
+    With two cars on one account, E.ON may have moved to another since the last
+    poll, and the command isn't meant for a car the user isn't looking at. what
     completes the error messages, e.g. "suspend smart charging".
     """
     try:
-        device_id = await coordinator.async_linked_vehicle_id()
+        return await coordinator.async_check_shown_vehicle()
+    except ServiceValidationError as err:
+        raise ServiceValidationError(f"Can't {what}: {err}") from err
     except (HomeAssistantError, aiohttp.ClientError, TimeoutError) as err:
         raise HomeAssistantError(
             f"Couldn't {what}: couldn't check which car E.ON Next is linked to: {err}"
         ) from err
-    if not device_id:
-        raise HomeAssistantError(f"Can't {what}: E.ON Next has no car linked")
-    return device_id

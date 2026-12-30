@@ -24,7 +24,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .account import EonNextAccountCoordinator
-from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES
+from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES, SMART_CONTROL_MANAGED_STATES
 from .coordinator import EonNextEVCoordinator, _ev_device, _reading, fleet_cars
 from .energy import (
     CURRENCY,
@@ -1146,7 +1146,7 @@ class EonNextChargingNowSensor(CoordinatorEntity[EonNextEVCoordinator], SensorEn
             c
             for c in fleet
             if (c.get("status") or {}).get("currentState")
-            in ("SMART_CONTROL_IN_PROGRESS", "BOOSTING")
+            in SMART_CONTROL_MANAGED_STATES
         ]
         return {
             # The car E.ON is smart-charging, slot running or not

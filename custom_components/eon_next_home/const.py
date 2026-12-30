@@ -314,6 +314,7 @@ query GetDevicePreferences($accountNumber: String!) {
     id
     name
     deviceType
+    status { currentState }
     preferences { schedules { dayOfWeek time max } }
   }
 }
@@ -349,6 +350,12 @@ PLAN_CHECKS = PLAN_WAIT_MINUTES * 60 // PLAN_CHECK_SECONDS
 SMART_CONTROL_READY_STATES = frozenset(
     {"SMART_CONTROL_CAPABLE", "SMART_CONTROL_IN_PROGRESS", "BOOSTING"}
 )
+
+# SmartFlexDeviceState values in which E.ON is managing the car's charging now
+SMART_CONTROL_MANAGED_STATES = frozenset({"SMART_CONTROL_IN_PROGRESS", "BOOSTING"})
+
+# Home and plugged in, with nothing planned (yet)
+SMART_CONTROL_CAPABLE = "SMART_CONTROL_CAPABLE"
 
 # Away or unplugged. E.ON has had no plan for a car in this state, so another
 # car's plan isn't read while it's in it: one request a poll saved per car

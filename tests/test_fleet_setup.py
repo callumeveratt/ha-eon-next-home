@@ -55,7 +55,7 @@ class _KrakenCars(FakeKraken):
         if "GetDispatches" in query:
             return {"flexPlannedDispatches": self.plans.get(variables["deviceId"], [])}
         if "ChargingHistory" in query:
-            return {}
+            return {"devices": copy.deepcopy(self.cars)}
         return await super().query(_self, query, variables)
 
     async def mutate(self, mutation, variables):
@@ -326,3 +326,27 @@ async def test_car_charging_now_changes_when_a_slot_starts_and_ends(
     await hass.async_block_till_done()
     assert hass.states.get(now_id).state == "none"
     assert DOMAIN in hass.config.components
+
+
+async def test_the_entities_and_history_move_to_the_car_being_charged(
+    recorder_mock, hass, enable_custom_integrations
+) -> None:
+    fake = _KrakenCars(_car("CAR1", "Skoda", "Enyaq"), _car("CAR2", "CUPRA", "Raval"))
+    for car, kwh in zip(fake.cars, (5, 9), strict=True):
+        node = {
+            "start": "2026-12-01T01:00:00+00:00",
+            "end": "2026-12-01T02:00:00+00:00",
+            "energyAdded": {"value": kwh, "unit": "KILOWATT_HOUR"},
+        }
+        car["chargingSessions"] = {"edges": [{"node": node}]}
+    entry = await _start(hass, fake)
+    last = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{ACCOUNT}_last_charging_session"
+    )
+    assert entry.runtime_data.ev.ev_device_id == "CAR1"
+    assert float(hass.states.get(last).state) == 5
+
+    fake.cars[1]["status"]["currentState"] = "SMART_CONTROL_IN_PROGRESS"
+    await _poll(hass, entry, fake)
+    assert entry.runtime_data.ev.ev_device_id == "CAR2"
+    assert float(hass.states.get(last).state) == 9
