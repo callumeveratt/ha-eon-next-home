@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.eon_next_home.const import (
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
+    CONF_PLUG_IN_SENSOR,
     CONF_SCAN_INTERVAL,
     CONF_TOKEN,
     CONF_TOKEN_EXPIRY,
@@ -79,7 +80,7 @@ def entry(hass):
             CONF_ACCOUNT_NUMBER: "A-E923A55B",
             CONF_DEVICE_ID: "00000000-0002-4300-8080-0000000134a6",
         },
-        options={CONF_SCAN_INTERVAL: 5},
+        options={CONF_SCAN_INTERVAL: 5, CONF_PLUG_IN_SENSOR: "sensor.my_charger"},
     )
     entry.add_to_hass(hass)
     return entry
@@ -185,7 +186,7 @@ async def test_secrets_and_identifiers_are_removed(hass, entry) -> None:
             CONF_ACCOUNT_NUMBER: R,
             CONF_DEVICE_ID: R,
         },
-        "options": {CONF_SCAN_INTERVAL: 5},
+        "options": {CONF_SCAN_INTERVAL: 5, CONF_PLUG_IN_SENSOR: "**REDACTED**"},
     }
 
 

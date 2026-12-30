@@ -10,10 +10,13 @@ import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_API_KEY
-from homeassistant.core import callback
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    EntitySelector,
+    EntitySelectorConfig,
     SelectSelector,
     SelectSelectorConfig,
     SelectSelectorMode,
@@ -32,6 +35,7 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_PAUSED_VEHICLES,
+    CONF_PLUG_IN_SENSOR,
     CONF_SCAN_INTERVAL,
     CONF_STATISTICS_VERSION,
     CONF_TOKEN,
@@ -41,6 +45,7 @@ from .const import (
     DOMAIN,
     MIN_SCAN_INTERVAL,
 )
+from .plug_in import is_measurement
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -278,13 +283,17 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         """Show the options form."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            if not _is_measurement(self.hass, user_input.get(CONF_PLUG_IN_SENSOR)):
+                return self.async_create_entry(title="", data=user_input)
+            errors[CONF_PLUG_IN_SENSOR] = "not_a_plug_in_sensor"
 
-        current_interval = self.config_entry.options.get(
-            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-        )
-        current_adaptive = self.config_entry.options.get(CONF_ADAPTIVE_POLLING, False)
+        # What was just entered, when the form is shown again with an error
+        current = self.config_entry.options if user_input is None else user_input
+        current_interval = current.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        current_adaptive = current.get(CONF_ADAPTIVE_POLLING, False)
+        current_sensor = current.get(CONF_PLUG_IN_SENSOR)
 
         return self.async_show_form(
             step_id="init",
@@ -295,9 +304,30 @@ class EonNextHomeOptionsFlow(config_entries.OptionsFlow):
                         default=current_interval,
                     ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL)),
                     vol.Required(CONF_ADAPTIVE_POLLING, default=current_adaptive): bool,
+                    # Optional and suggested rather than defaulted, so it can
+                    # be cleared again
+                    vol.Optional(
+                        CONF_PLUG_IN_SENSOR,
+                        description={"suggested_value": current_sensor},
+                    ): EntitySelector(
+                        EntitySelectorConfig(domain=["binary_sensor", "sensor"])
+                    ),
                 }
             ),
+            errors=errors,
         )
+
+
+def _is_measurement(hass: HomeAssistant, sensor: str | None) -> bool:
+    """Whether the sensor chosen gives a figure or a time, as far as is known.
+
+    One with no state yet is let through: it's checked again as it changes.
+    """
+    entity_id = (
+        er.async_resolve_entity_id(er.async_get(hass), sensor) if sensor else None
+    )
+    state = hass.states.get(entity_id) if entity_id else None
+    return state is not None and is_measurement(hass, state)
 
 
 def _http_error_reason(err: aiohttp.ClientResponseError) -> str:

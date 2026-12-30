@@ -37,6 +37,11 @@ MIN_SCAN_INTERVAL = 2  # hard floor — below this risks rate-limiting
 # E.ON is working out what to do); the scan interval the rest of the time
 CONF_ADAPTIVE_POLLING = "adaptive_polling"
 ADAPTIVE_BUSY_MINUTES = 15  # how long the faster polling lasts after a change
+# Optional: a sensor that changes when a car is plugged in or unplugged (the
+# charger's cable or status sensor, say). A change polls E.ON at once, then
+# every MIN_SCAN_INTERVAL minutes for ADAPTIVE_BUSY_MINUTES, without waiting
+# for a poll to see E.ON's state change
+CONF_PLUG_IN_SENSOR = "plug_in_sensor"
 
 # Smart Charge No Plan: how long a plugged-in car below its target may go
 # without a plan before it counts (E.ON usually plans within a few minutes)

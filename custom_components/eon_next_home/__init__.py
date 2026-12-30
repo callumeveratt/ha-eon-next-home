@@ -8,11 +8,19 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import (
+    EVENT_HOMEASSISTANT_STOP,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+    Platform,
+)
 from homeassistant.core import (
+    Event,
+    EventStateChangedData,
     HomeAssistant,
     ServiceCall,
     ServiceResponse,
+    State,
     SupportsResponse,
     callback,
 )
@@ -21,6 +29,11 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import (
+    async_track_entity_registry_updated_event,
+    async_track_state_change_event,
+)
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -33,6 +46,7 @@ from .const import (
     ATTR_WAIT_FOR_PLAN,
     CONF_ACCOUNT_NUMBER,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
+    CONF_PLUG_IN_SENSOR,
     DOMAIN,
     SERVICE_REPLAN,
     SERVICE_SET_CHARGE_PREFERENCES,
@@ -51,6 +65,7 @@ from .meter_info import (
     device_identifiers,
     place_new_meter_devices,
 )
+from .plug_in import is_measurement
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -249,6 +264,91 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+def _known_state(state: State | None) -> str | None:
+    """The state's value, or None while there isn't one to go by."""
+    if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+        return None
+    return state.state
+
+
+def _follow_plug_in_sensor(
+    hass: HomeAssistant, entry: EonNextConfigEntry, coordinator: EonNextEVCoordinator
+) -> None:
+    """Poll E.ON as soon as the chosen plug-in sensor changes, if there is one.
+
+    Only a new known state counts, compared with the last known one. Attribute
+    changes, and the sensor going unavailable and coming back the same (a
+    restart, the charger losing its connection), say nothing about the cable.
+    """
+    chosen = entry.options.get(CONF_PLUG_IN_SENSOR)
+    if not chosen:
+        return
+    registry = er.async_get(hass)
+    # The entity picker can save a registry ID in place of the entity ID
+    sensor = er.async_resolve_entity_id(registry, chosen)
+
+    @callback
+    def _warn_if_missing(hass: HomeAssistant) -> None:
+        known = registry.async_get(sensor) if sensor else None
+        if (sensor and hass.states.get(sensor)) or (known and not known.disabled):
+            return
+        _LOGGER.warning(
+            "Plug-in sensor %s not found or disabled; choose one in the options",
+            chosen,
+        )
+
+    # Only once everything has started: the sensor may load after this
+    entry.async_on_unload(async_at_started(hass, _warn_if_missing))
+    if sensor is None:
+        return
+    last_known = _known_state(hass.states.get(sensor))
+    warned = False  # pragma: no mutate: None is falsy like False
+
+    @callback
+    def _changed(event: Event[EventStateChangedData]) -> None:
+        nonlocal last_known, warned
+        state = event.data["new_state"]
+        new = _known_state(state)
+        if state is None or new is None or new == last_known:
+            return
+        # The options refuse one of these, but can't tell while it has no state
+        if is_measurement(hass, state):
+            if not warned:
+                warned = True
+                _LOGGER.warning(
+                    "Plug-in sensor %s gives a measurement or a time, so its "
+                    "changes are ignored; choose another in the options",
+                    sensor,
+                )
+            return
+        # The first known state after a start isn't a change
+        first, last_known = last_known is None, new
+        if not first:
+            # In the background, so a reload cancels it rather than waits for it
+            entry.async_create_background_task(
+                hass, coordinator.async_plug_in_changed(), f"{DOMAIN}_plug_in"
+            )
+
+    @callback
+    def _renamed(event: Event[er.EventEntityRegistryUpdatedData]) -> None:
+        """Keep following the sensor when its entity ID changes."""
+        data = event.data
+        if data["action"] == "update" and "entity_id" in data["changes"]:
+            # Saving the new ID reloads the entry (see async_setup_entry)
+            hass.config_entries.async_update_entry(
+                entry,
+                options={**entry.options, CONF_PLUG_IN_SENSOR: data["entity_id"]},
+            )
+
+    entry.async_on_unload(
+        async_track_entity_registry_updated_event(hass, sensor, _renamed)
+    )
+    # Not with polling turned off in the entry's system options: a plug-in
+    # sensor change would poll all the same
+    if not entry.pref_disable_polling:
+        entry.async_on_unload(async_track_state_change_event(hass, sensor, _changed))
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> bool:
     """Set up E.ON Next Home from a config entry."""
     coordinator = EonNextEVCoordinator(hass, entry)
@@ -332,6 +432,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: EonNextConfigEntry) -> b
     existing = device_identifiers(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     place_new_meter_devices(hass, entry, coordinator.account_number, existing)
+
+    _follow_plug_in_sensor(hass, entry, coordinator)
 
     # Reload the entry whenever the user saves new options (e.g. scan interval).
     # Update listeners also fire when entry data changes, such as every token

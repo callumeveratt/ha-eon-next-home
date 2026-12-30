@@ -434,6 +434,7 @@ The imported electricity and gas statistics stay in your history after removal, 
 - The scan interval can be changed at any time via the **Configure** button on the integration card in **Settings → Devices & Services**
 - ⚠️ Setting the interval too low may cause E.ON Next to rate-limit or block your account — 15 minutes is recommended
 - **Adaptive polling** (an option on the same screen, off by default) polls every 2 minutes for 15 minutes after the car is plugged in or unplugged, the entities move to another car, E.ON changes its plan or the target charge or ready-by time is set from Home Assistant, so a new plan or a problem shows quickly. The rest of the time it uses the scan interval
+- **Plug-in sensor** (optional, same screen): a sensor of yours that changes when a car is plugged in or unplugged, such as your charger's cable or status sensor. When it changes, E.ON Next is checked straight away and then every 2 minutes for 15 minutes, with or without adaptive polling, so a new plan (or, with two cars, the car E.ON moved to) shows within minutes instead of at the next scan. A cable sensor is best: every change starts the 15 minutes again, so a status sensor that keeps switching between charging and paused keeps the quick polling going. It never polls more often than every 2 minutes, however often the sensor changes, and a sensor going unavailable and coming back the same doesn't count as a change. A sensor with a unit (power, energy) or one that gives a time can't be chosen, as it could change all the time. With polling turned off in the integration's system options, the sensor is ignored too
 - Setting the **Target Charge** or **Ready By** entities (or the `set_charge_preferences` action) writes back to the API immediately via the `setDevicePreferences` mutation, then reads the preferences back to confirm E.ON kept them
 - Authentication exchanges your API key for short-lived Kraken access tokens (≈1 hour), which are renewed automatically
 - If E.ON Next rejects the API key (e.g. it was replaced by generating a new one), Home Assistant will prompt you to enter the new key
@@ -445,7 +446,7 @@ The imported electricity and gas statistics stay in your history after removal, 
 
 Pull requests are welcome. If you find a bug or want to request a feature (e.g. solar or export), please open an [issue](https://github.com/callumeveratt/ha-eon-next-home/issues).
 
-When reporting a bug, attach the integration's diagnostics: **Settings → Devices & services → E.ON Next Home → ⋮ → Download diagnostics**. It holds what the integration last read from E.ON Next (the car's status and charging plan, tariff rates, when each part last updated and any error) with the API key, access token, account number, E.ON's device IDs and the car's name removed.
+When reporting a bug, attach the integration's diagnostics: **Settings → Devices & services → E.ON Next Home → ⋮ → Download diagnostics**. It holds what the integration last read from E.ON Next (the car's status and charging plan, tariff rates, when each part last updated and any error) with the API key, access token, account number, E.ON's device IDs, the car's name and the plug-in sensor's name removed.
 
 ---
 

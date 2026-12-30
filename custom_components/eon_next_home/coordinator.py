@@ -14,7 +14,7 @@ from typing import Any
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_API_KEY
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
     HomeAssistantError,
@@ -23,6 +23,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -269,6 +270,10 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         self._scan_interval = timedelta(minutes=scan_minutes)
         self._last_seen: tuple[Any, ...] | None = None
         self._busy_until: datetime | None = None
+        # When the last poll started, so a plug-in sensor change never polls
+        # sooner than MIN_SCAN_INTERVAL after it, and the poll it puts off
+        self._last_poll_at: datetime | None = None
+        self._deferred_poll: Callable[[], None] | None = None
         # plan_changed: the plan last announced (or first seen) for this car, and
         # whether a poll has just found it emptied (announced only if the next
         # poll agrees, as E.ON clears the old slots before adding new ones)
@@ -292,6 +297,9 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
     async def async_close_session(self, *_: Any) -> None:
         """Close the HTTP session; called when the entry unloads or HA stops."""
+        if self._deferred_poll:
+            self._deferred_poll()
+            self._deferred_poll = None
         await self._session.close()
 
     async def _async_reset_session(self) -> None:
@@ -790,19 +798,79 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         )
         return {"changed": changed, "settled": settled, **describe_plan(plan)}
 
-    def _start_busy(self) -> None:
-        """Adaptive polling: poll every MIN_SCAN_INTERVAL minutes for a while now.
+    def _start_busy(self, *, always: bool = False) -> None:
+        """Poll every MIN_SCAN_INTERVAL minutes for a while now.
 
-        Called after a preference write, as E.ON re-plans after a change. The
-        caller's refresh picks the new interval up.
+        After a preference write (adaptive polling only), as E.ON re-plans
+        after a change, and on a plug-in sensor change (always). The caller's
+        refresh picks the new interval up.
         """
-        if self._adaptive:
+        if self._adaptive or always:
             self._busy_until = dt_util.utcnow() + timedelta(
                 minutes=ADAPTIVE_BUSY_MINUTES
             )
             self.update_interval = min(
                 self._scan_interval, timedelta(minutes=MIN_SCAN_INTERVAL)
             )
+
+    async def async_plug_in_changed(self) -> None:
+        """The plug-in sensor changed: poll now, then quickly for a while.
+
+        E.ON takes a few minutes to see a car plugged in or unplugged, so one
+        poll now isn't enough: polls every MIN_SCAN_INTERVAL minutes follow
+        for ADAPTIVE_BUSY_MINUTES, adaptive polling or not. The poll is never
+        sooner than MIN_SCAN_INTERVAL after the last one: it's put off till
+        then if need be, and a change while one is put off adds none. So a
+        sensor that changes often (a charger going from charging to paused
+        and back) never polls more often than that.
+        """
+        now = dt_util.utcnow()
+        self._start_busy(always=True)
+        if self._deferred_poll:
+            return
+        wait = (
+            timedelta(minutes=MIN_SCAN_INTERVAL) - (now - self._last_poll_at)
+            if self._last_poll_at
+            else timedelta(0)
+        )
+        if wait <= timedelta(0):
+            await self.async_request_refresh()
+        else:
+            self._deferred_poll = async_call_later(
+                self.hass, wait, self._async_deferred_poll
+            )
+
+    @callback
+    def _async_deferred_poll(self, _now: datetime) -> None:
+        """The poll a plug-in sensor change put off (see async_plug_in_changed)."""
+        self._deferred_poll = None
+        # The entry's own background task, so unloading cancels it part-way
+        self._entry.async_create_background_task(
+            self.hass, self.async_request_refresh(), f"{DOMAIN}_plug_in"
+        )
+
+    def _note_poll_start(self) -> None:
+        """Note when this poll started, and end quick polling that's over.
+
+        Also drops a poll a plug-in sensor change put off, as this one stands
+        in for it.
+
+        Done here, before the poll, rather than only after a good one, so
+        polls that fail (a rate limit, E.ON down) don't keep polling quickly.
+        """
+        now = self._last_poll_at = dt_util.utcnow()
+        if self._deferred_poll:
+            # This poll does what the one a plug-in sensor change put off would
+            # have, and that one would now come too soon after it
+            self._deferred_poll()
+            self._deferred_poll = None
+        if (
+            self._busy_until
+            and now >= self._busy_until
+            and self.update_interval != self._scan_interval
+        ):
+            _LOGGER.debug("Next E.ON Next poll in %s", self._scan_interval)
+            self.update_interval = self._scan_interval
 
     def _note_plan_change(
         self, old: dict[str, Any] | None, new: dict[str, Any]
@@ -1047,6 +1115,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Fetch a fresh snapshot, keeping the last one through a rate limit."""
+        self._note_poll_start()
         try:
             data = await self._async_fetch()
         except UpdateFailed as err:
@@ -1122,8 +1191,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         else:
             self._note_outside_change(self.data, data)
         self._note_plan_change(self.data, data)
-        if self._adaptive:
-            self._adapt_interval(data)
+        self._adapt_interval(data)
         return _with_legacy_keys(data)
 
     async def _async_fleet(
@@ -1168,26 +1236,30 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         return fleet
 
     def _adapt_interval(self, data: dict[str, Any]) -> None:
-        """Choose when to poll next (adaptive polling only).
+        """Choose when to poll next.
 
-        - For ADAPTIVE_BUSY_MINUTES after the car's smart-control state, E.ON's
-          plan or the car itself changes (plugged in, unplugged, a new plan): every
-          MIN_SCAN_INTERVAL minutes, so a new plan or a problem shows quickly.
+        - With adaptive polling, for ADAPTIVE_BUSY_MINUTES after the car's
+          smart-control state, E.ON's plan or the car itself changes (plugged
+          in, unplugged, a new plan): every MIN_SCAN_INTERVAL minutes, so a new
+          plan or a problem shows quickly. The same after a preference write or
+          a plug-in sensor change (see _start_busy), the latter with or without
+          adaptive polling.
         - Otherwise the scan interval. Never slower: the burst only starts once
           a poll sees the change, so polling less often while idle would delay
           a newly plugged-in car's plan.
         """
         now = dt_util.utcnow()
-        ev = _ev_device(data)
-        state = (ev.get("status") or {}).get("currentState")
-        plan = tuple(
-            (d.get("start"), d.get("end"))
-            for d in data.get("flexPlannedDispatches") or []
-        )
-        seen = (ev.get("id"), state, plan)
-        if self._last_seen is not None and seen != self._last_seen:
-            self._busy_until = now + timedelta(minutes=ADAPTIVE_BUSY_MINUTES)
-        self._last_seen = seen
+        if self._adaptive:
+            ev = _ev_device(data)
+            state = (ev.get("status") or {}).get("currentState")
+            plan = tuple(
+                (d.get("start"), d.get("end"))
+                for d in data.get("flexPlannedDispatches") or []
+            )
+            seen = (ev.get("id"), state, plan)
+            if self._last_seen is not None and seen != self._last_seen:
+                self._busy_until = now + timedelta(minutes=ADAPTIVE_BUSY_MINUTES)
+            self._last_seen = seen
 
         base = self._scan_interval
         if self._busy_until and now < self._busy_until:
@@ -1195,7 +1267,7 @@ class EonNextEVCoordinator(RidesOutBlips, DataUpdateCoordinator[dict[str, Any]])
         else:
             interval = base
         if interval != self.update_interval:
-            _LOGGER.debug("Adaptive polling: next E.ON Next poll in %s", interval)
+            _LOGGER.debug("Next E.ON Next poll in %s", interval)
             self.update_interval = interval
 
     async def _async_query_ev(
