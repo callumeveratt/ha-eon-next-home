@@ -6,9 +6,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import aiohttp
 import pytest
+import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_API_KEY
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
+from homeassistant.helpers.entity_platform import async_get_platforms
+from homeassistant.setup import async_setup_component
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.eon_next_home.auth import InvalidAuthError
@@ -19,6 +22,7 @@ from custom_components.eon_next_home.const import (
     CONF_DEVICE_ID,
     CONF_NAME_DEVICE_AFTER_VEHICLE,
     CONF_PAUSED_VEHICLES,
+    CONF_PLUG_IN_SENSOR,
     CONF_SCAN_INTERVAL,
     CONF_STATISTICS_VERSION,
     CONF_TOKEN,
@@ -371,17 +375,126 @@ async def test_options_show_the_current_values_and_save_changes(hass) -> None:
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "init"
-    defaults = {str(key): key.default() for key in result["data_schema"].schema}
+    defaults = {
+        str(key): key.default()
+        for key in result["data_schema"].schema
+        if key.default is not vol.UNDEFINED
+    }
     assert defaults == {
         CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
         CONF_ADAPTIVE_POLLING: False,
     }
+    # No plug-in sensor by default, and nothing suggested
+    assert _suggested(result, CONF_PLUG_IN_SENSOR) is None
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_SCAN_INTERVAL: 30, CONF_ADAPTIVE_POLLING: True}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == {CONF_SCAN_INTERVAL: 30, CONF_ADAPTIVE_POLLING: True}
+
+
+def _suggested(result, field):
+    [key] = [k for k in result["data_schema"].schema if str(k) == field]
+    return (key.description or {}).get("suggested_value")
+
+
+async def test_options_save_and_clear_a_plug_in_sensor(hass) -> None:
+    entry = _entry(hass)
+    entry.add_to_hass(hass)
+    chosen = {
+        CONF_SCAN_INTERVAL: 15,
+        CONF_ADAPTIVE_POLLING: False,
+        CONF_PLUG_IN_SENSOR: "binary_sensor.charger_cable",
+    }
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(result["flow_id"], chosen)
+    assert entry.options == chosen
+
+    # Shown again as a suggestion, so it can be cleared
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert _suggested(result, CONF_PLUG_IN_SENSOR) == "binary_sensor.charger_cable"
+    await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: False}
+    )
+    assert CONF_PLUG_IN_SENSOR not in entry.options
+
+
+@pytest.mark.parametrize(
+    ("attributes", "accepted"),
+    [
+        ({}, True),
+        ({"device_class": "enum"}, True),
+        ({"unit_of_measurement": "kW"}, False),
+        ({"state_class": "measurement"}, False),
+        ({"device_class": "timestamp"}, False),
+        ({"device_class": "date"}, False),
+        ({"device_class": "uptime"}, False),
+    ],
+)
+async def test_options_refuse_a_sensor_that_gives_a_figure_or_a_time(
+    hass, attributes, accepted
+) -> None:
+    entry = _entry(hass)
+    entry.add_to_hass(hass)
+    sensor = "sensor.charger"
+    hass.states.async_set(sensor, "1", attributes)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_SCAN_INTERVAL: 20,
+            CONF_ADAPTIVE_POLLING: True,
+            CONF_PLUG_IN_SENSOR: sensor,
+        },
+    )
+    if accepted:
+        assert entry.options[CONF_PLUG_IN_SENSOR] == sensor
+        return
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_PLUG_IN_SENSOR: "not_a_plug_in_sensor"}
+    # What was entered is still there to correct
+    assert _suggested(result, CONF_PLUG_IN_SENSOR) == sensor
+    entered = {
+        str(k): k.default()
+        for k in result["data_schema"].schema
+        if k.default is not vol.UNDEFINED
+    }
+    assert entered == {CONF_SCAN_INTERVAL: 20, CONF_ADAPTIVE_POLLING: True}
+    assert entry.options == {}
+
+
+async def test_options_refuse_home_assistants_own_clock(hass) -> None:
+    # Its state is plain text, with no unit or device class to tell it by
+    assert await async_setup_component(
+        hass, "sensor", {"sensor": {"platform": "time_date"}}
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.time")
+    entry = _entry(hass)
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_SCAN_INTERVAL: 20,
+            CONF_ADAPTIVE_POLLING: True,
+            CONF_PLUG_IN_SENSOR: "sensor.time",
+        },
+    )
+    assert result["errors"] == {CONF_PLUG_IN_SENSOR: "not_a_plug_in_sensor"}
+    # Stops the clock's own timer
+    for platform in async_get_platforms(hass, "time_date"):
+        await platform.async_reset()
+
+
+async def test_options_offer_only_binary_sensors_and_sensors(hass) -> None:
+    entry = _entry(hass)
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    [key] = [k for k in result["data_schema"].schema if str(k) == CONF_PLUG_IN_SENSOR]
+    selector = result["data_schema"].schema[key]
+    assert selector.config["domain"] == ["binary_sensor", "sensor"]
 
 
 async def test_options_reject_an_interval_below_the_minimum(hass) -> None:

@@ -19,14 +19,16 @@ from .const import (
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
     CONF_PAUSED_VEHICLES,
+    CONF_PLUG_IN_SENSOR,
     CONF_TOKEN,
     CONF_UNCONFIRMED_PAUSES,
 )
 from .energy import EonNextConfigEntry, EonNextData
 
 # Credentials, the account number, E.ON's IDs for the account's devices, and
-# the car's name (it can be one the person chose). The make, model and battery
-# size stay: they're what's useful when something doesn't work.
+# the names of the car and the plug-in sensor (the person may have chosen them).
+# The make, model and battery size stay: they're what's useful when something
+# doesn't work.
 TO_REDACT = {
     CONF_UNCONFIRMED_PAUSES,
     CONF_PAUSED_VEHICLES,
@@ -34,6 +36,7 @@ TO_REDACT = {
     CONF_TOKEN,
     CONF_ACCOUNT_NUMBER,
     CONF_DEVICE_ID,
+    CONF_PLUG_IN_SENSOR,
     "accountNumber",
     "number",
     "id",

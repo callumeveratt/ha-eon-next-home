@@ -60,17 +60,22 @@
     }
   },
   "options": {
+    "error": {
+      "not_a_plug_in_sensor": "That sensor gives a measurement or a time, so it can change too often. Choose one that only changes when the car is plugged in, unplugged or starts and stops charging."
+    },
     "step": {
       "init": {
         "title": "E.ON Next Home Options",
         "description": "⚠️ Setting the scan interval too low may cause E.ON Next to rate-limit or block your account. 15 minutes is recommended.",
         "data": {
           "scan_interval": "Scan interval (minutes)",
-          "adaptive_polling": "Adaptive polling"
+          "adaptive_polling": "Adaptive polling",
+          "plug_in_sensor": "Plug-in sensor"
         },
         "data_description": {
           "scan_interval": "How often to check E.ON Next for charger and smart charging updates. Meter readings and tariffs follow their own schedule.",
-          "adaptive_polling": "Poll every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan. Otherwise the scan interval above."
+          "adaptive_polling": "Poll every 2 minutes for 15 minutes after the car is plugged in or unplugged or E.ON changes its plan. Otherwise the scan interval above.",
+          "plug_in_sensor": "Optional. A sensor that changes when a car is plugged in or unplugged, such as your charger's cable sensor. A status sensor works too, but one that changes often keeps the quick checks going. When it changes, E.ON Next is checked straight away, then every 2 minutes for 15 minutes, so a new plan or a switched car shows within minutes rather than at the next scan. Leave empty to rely on the scan interval."
         }
       }
     }

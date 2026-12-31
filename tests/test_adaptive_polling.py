@@ -9,7 +9,7 @@ poll sees the change. With it off, nothing changes.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.util import dt as dt_util
@@ -161,11 +161,11 @@ async def test_the_interval_is_only_logged_when_it_changes(make_coord, caplog) -
     messages = [
         r.getMessage()
         for r in caplog.records
-        if r.getMessage().startswith("Adaptive polling")
+        if r.getMessage().startswith("Next E.ON Next poll")
     ]
     assert messages == [
-        "Adaptive polling: next E.ON Next poll in 0:02:00",
-        "Adaptive polling: next E.ON Next poll in 0:15:00",
+        "Next E.ON Next poll in 0:02:00",
+        "Next E.ON Next poll in 0:15:00",
     ]
 
 
@@ -201,3 +201,182 @@ async def test_the_option_is_offered_and_saved(
         CONF_SCAN_INTERVAL: 10,
         CONF_ADAPTIVE_POLLING: True,
     }
+
+
+# ── Plug-in sensor ────────────────────────────────────────────────────────────
+
+
+async def _plug_in(coord, when):
+    with (
+        patch.object(coord, "async_request_refresh", AsyncMock()) as refresh,
+        patch("homeassistant.util.dt.utcnow", return_value=when),
+    ):
+        await coord.async_plug_in_changed()
+    return refresh
+
+
+async def test_a_plug_in_polls_now_then_quickly_without_adaptive_polling(
+    make_coord,
+) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    refresh = await _plug_in(coord, START)
+    refresh.assert_awaited_once()
+    assert coord._busy_until == START + _minutes(15)
+    assert coord.update_interval == _minutes(2)
+    # Polls keep to 2 minutes until the 15 are up, then go back
+    assert await _poll(coord, _snapshot(), START + _minutes(14)) == _minutes(2)
+    assert await _poll(coord, _snapshot(), START + _minutes(15)) == _minutes(15)
+    # Adaptive polling's own change-spotting stays off
+    assert coord._last_seen is None
+    assert await _poll(coord, _snapshot("NONE"), START + _minutes(30)) == _minutes(15)
+
+
+async def test_a_change_while_polling_quickly_makes_it_last_longer(
+    make_coord,
+) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    await _plug_in(coord, START)
+    # Polled 2 minutes or more ago: poll now
+    coord._last_poll_at = START + _minutes(8)
+    refresh = await _plug_in(coord, START + _minutes(10))
+    refresh.assert_awaited_once()
+    assert coord._busy_until == START + _minutes(25)
+    assert await _poll(coord, _snapshot(), START + _minutes(20)) == _minutes(2)
+
+
+async def test_a_plug_in_after_the_quick_polls_polls_now_again(make_coord) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    await _plug_in(coord, START)
+    refresh = await _plug_in(coord, START + _minutes(15))
+    refresh.assert_awaited_once()
+
+
+async def test_a_plug_in_never_slows_a_faster_scan_interval(make_coord) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 1})
+    await _plug_in(coord, START)
+    assert coord.update_interval == _minutes(1)
+
+
+async def test_a_plug_in_with_adaptive_polling_uses_the_same_burst(make_coord) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
+    refresh = await _plug_in(coord, START)
+    refresh.assert_awaited_once()
+    assert coord._busy_until == START + _minutes(15)
+    assert coord.update_interval == _minutes(2)
+
+
+async def test_a_plug_in_soon_after_a_poll_waits_for_the_2_minutes(
+    make_coord,
+) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    coord._last_poll_at = START - timedelta(seconds=30)
+    with (
+        patch.object(coord, "async_request_refresh", AsyncMock()) as refresh,
+        patch("homeassistant.util.dt.utcnow", return_value=START) as now,
+        patch("custom_components.eon_next_home.coordinator.async_call_later") as later,
+    ):
+        await coord.async_plug_in_changed()
+        # Another change before then doesn't put off a second poll, but does
+        # start the 15 minutes again
+        now.return_value = START + _minutes(1)
+        await coord.async_plug_in_changed()
+        refresh.assert_not_awaited()
+        later.assert_called_once()
+        assert later.call_args.args[0] is coord.hass
+        assert later.call_args.args[1] == timedelta(seconds=90)
+        assert coord._busy_until == START + _minutes(16)
+
+        # When it comes, the poll goes out, and a later change can put off
+        # another
+        later.call_args.args[2](START + timedelta(seconds=90))
+        await coord.hass.async_block_till_done(wait_background_tasks=True)
+        refresh.assert_awaited_once()
+    assert coord._deferred_poll is None
+
+
+async def test_a_put_off_poll_is_cancelled_when_unloaded(make_coord) -> None:
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    coord._last_poll_at = START
+    cancel = MagicMock()
+    with (
+        patch("homeassistant.util.dt.utcnow", return_value=START),
+        patch(
+            "custom_components.eon_next_home.coordinator.async_call_later",
+            return_value=cancel,
+        ),
+    ):
+        await coord.async_plug_in_changed()
+    await coord.async_close_session()
+    cancel.assert_called_once()
+    assert coord._deferred_poll is None
+
+
+async def test_quick_polling_ends_even_while_polls_fail(make_coord) -> None:
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    await _plug_in(coord, START)
+    with (
+        patch.object(
+            coord, "_async_fetch", AsyncMock(side_effect=UpdateFailed("E.ON down"))
+        ),
+        # The very moment quick polling ends
+        patch("homeassistant.util.dt.utcnow", return_value=START + _minutes(15)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+    assert coord.update_interval == _minutes(15)
+
+
+async def test_quick_polling_carries_on_through_a_failed_poll_within_it(
+    make_coord,
+) -> None:
+    from homeassistant.helpers.update_coordinator import UpdateFailed
+
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    await _plug_in(coord, START)
+    with (
+        patch.object(
+            coord, "_async_fetch", AsyncMock(side_effect=UpdateFailed("E.ON down"))
+        ),
+        patch("homeassistant.util.dt.utcnow", return_value=START + _minutes(5)),
+        pytest.raises(UpdateFailed),
+    ):
+        await coord._async_update_data()
+    assert coord.update_interval == _minutes(2)
+
+
+async def test_any_poll_drops_a_put_off_poll(make_coord) -> None:
+    # A write's refresh, say, at 90 seconds: the put-off poll would follow it
+    # just 30 seconds later
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    coord._last_poll_at = START - timedelta(seconds=30)
+    cancel = MagicMock()
+    with (
+        patch("homeassistant.util.dt.utcnow", return_value=START),
+        patch(
+            "custom_components.eon_next_home.coordinator.async_call_later",
+            return_value=cancel,
+        ),
+    ):
+        await coord.async_plug_in_changed()
+    with (
+        patch.object(coord, "_async_fetch", AsyncMock(return_value=_snapshot())),
+        patch("homeassistant.util.dt.utcnow", return_value=START + _minutes(1)),
+    ):
+        await coord._async_update_data()
+    cancel.assert_called_once()
+    assert coord._deferred_poll is None
+
+
+async def test_a_plug_in_polls_when_quick_polling_has_no_poll_due(
+    make_coord,
+) -> None:
+    # Quick polling started by a write whose refresh never came (it failed):
+    # a plug-in must still poll, not rely on a poll that isn't scheduled
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15, CONF_ADAPTIVE_POLLING: True})
+    with patch("homeassistant.util.dt.utcnow", return_value=START):
+        coord._start_busy()
+    coord._last_poll_at = START - _minutes(10)
+    refresh = await _plug_in(coord, START + _minutes(1))
+    refresh.assert_awaited_once()
