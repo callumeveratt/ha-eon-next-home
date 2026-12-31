@@ -36,7 +36,7 @@ from .energy import (
     FuelTariff,
     offer,
 )
-from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity
+from .energy_entity import EonNextCheapRateEntity, EonNextTariffEntity, smart_slots
 from .fleet import async_setup_fleet, car_label, fleet_device_info
 from .history import EonNextChargingHistoryCoordinator
 from .meter_info import EonNextMeterEntity, EonNextMeterInfoCoordinator, meter_fuels
@@ -907,6 +907,10 @@ class EonNextPlannedCostSensor(EonNextCheapRateEntity, SensorEntity):
     def available(self) -> bool:
         """Unavailable while either the tariff or the plan can't be read."""
         return super().available and self._ev.last_update_success
+
+    def _cheap_spans(self) -> list[tuple[datetime, datetime]]:
+        """This car's own smart slots: only its charge is priced."""
+        return smart_slots(self._ev.data)
 
     def _slots(self) -> list[dict[str, Any]] | None:
         tariff = self.tariff

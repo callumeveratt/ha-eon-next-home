@@ -8,7 +8,7 @@ device ID to E.ON.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, time
+from datetime import UTC, datetime, time, timedelta
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from test_auth_and_coordinator import _ev, make_coord  # noqa: F401
 
 from custom_components.eon_next_home.const import (
+    CONF_SCAN_INTERVAL,
     MUTATION_BOOST_CHARGE,
     MUTATION_SMART_CONTROL,
     QUERY_DISPATCHES,
@@ -103,9 +104,10 @@ async def test_each_other_car_gets_its_own_plan(make_coord) -> None:
     # Only the car not already followed needs a query, and meters are skipped
     query.assert_awaited_once_with(QUERY_DISPATCHES, {"deviceId": "CAR2"})
     # Only the plan is kept per car: everything else is read from devices
+    read_at = fleet[0]["read_at"]
     assert fleet == [
-        {"id": "DEV1", "plan": ["followed-plan"]},
-        {"id": "CAR2", "plan": other_plan},
+        {"id": c, "plan": plan, "read_at": read_at, "stale": False}
+        for c, plan in (("DEV1", ["followed-plan"]), ("CAR2", other_plan))
     ]
 
 
@@ -139,6 +141,58 @@ async def test_a_failed_plan_read_keeps_that_cars_last_plan(make_coord) -> None:
         "CAR2": kept,
         "CAR3": None,  # Never read, which isn't the same as no plan
     }
+
+
+async def test_a_device_that_is_not_a_car_is_passed_over(make_coord, caplog) -> None:
+    """The cars listed after it are still read, and a failed read is logged."""
+    coord = make_coord()
+    meter = {"id": "METER", "deviceType": "ELECTRICITY_METERS"}
+    data = {"devices": [_ev("DEV1"), meter, _ev("CAR2")]}
+    query = AsyncMock(side_effect=UpdateFailed("rate limited"))
+    with (
+        patch.object(coord, "async_graphql_query", query),
+        caplog.at_level("DEBUG", logger="custom_components.eon_next_home.coordinator"),
+    ):
+        fleet = await coord._async_fleet(data, "DEV1")
+    assert [c["id"] for c in fleet] == ["DEV1", "CAR2"]
+    assert caplog.messages == [
+        "Plan for another car not read (rate limited); keeping last"
+    ]
+
+
+async def test_a_kept_plan_goes_stale_by_its_age_not_by_failed_reads(
+    make_coord,
+) -> None:
+    """The same limit as a rate-limited poll's data: two scan intervals."""
+    coord = make_coord(options={CONF_SCAN_INTERVAL: 15})
+    data = {"devices": [_ev("DEV1"), _ev("CAR2"), _ev("CAR3")]}
+    plan = [_slot("2026-12-16T00:00:00+00:00", "2026-12-16T04:00:00+00:00")]
+    coord.data = {}
+
+    async def poll(minutes, answer):
+        when = NOW + timedelta(minutes=minutes)
+        with (
+            patch.object(coord, "async_graphql_query", AsyncMock(side_effect=answer)),
+            patch("homeassistant.util.dt.utcnow", return_value=when),
+        ):
+            fleet = await coord._async_fleet(data, "DEV1")
+        coord.data = {"ev_fleet": fleet}
+        return {c["id"]: c["stale"] for c in fleet}
+
+    failed = UpdateFailed("rate limited")
+    good = {"flexPlannedDispatches": plan}
+    fresh = {"DEV1": False, "CAR2": False, "CAR3": True}
+    # CAR3's plan is never read, so there is nothing of it to trust
+    assert await poll(0, [good, failed]) == fresh
+    # However many reads fail in quick succession, the plan is still recent
+    assert await poll(2, [failed, failed]) == fresh
+    assert await poll(4, [failed, failed]) == fresh
+    assert await poll(29.9, [failed, failed]) == fresh
+    assert await poll(30, [failed, failed]) == {**fresh, "CAR2": True}
+    assert coord.data["ev_fleet"][1]["plan"] == plan  # still shown
+    # Read again, it counts again; a failure hours later doesn't
+    assert await poll(32, [good, failed]) == fresh
+    assert await poll(300, [failed, failed]) == {**fresh, "CAR2": True}
 
 
 async def test_a_car_eon_cant_reach_is_not_asked_for_its_plan(make_coord) -> None:
