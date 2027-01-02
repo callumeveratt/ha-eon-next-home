@@ -1679,10 +1679,13 @@ def _live(dispatches: list[dict[str, Any]], now: datetime) -> list[dict[str, Any
     """
     live = []
     for dispatch in dispatches:
-        end = dt_util.parse_datetime(
-            dispatch.get("end")
-            or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        )
+        try:
+            end = dt_util.parse_datetime(
+                dispatch.get("end")
+                or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+            )
+        except (TypeError, ValueError):  # a number, or an impossible date
+            end = None
         if end is None or end.tzinfo is None or end > now:
             live.append(dispatch)
     return live

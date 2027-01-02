@@ -556,6 +556,19 @@ async def test_an_ended_boost_does_not_hide_a_running_one(make_coord) -> None:
         assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is False
 
 
+@pytest.mark.parametrize("end", ["2026-13-45T00:30:00+00:00", 1797382740])
+async def test_an_unreadable_slot_end_does_not_stop_the_boost_switch(
+    make_coord, end
+) -> None:
+    """A slot whose end can't be read counts as still to end, whatever its type."""
+    unreadable = _slot("2026-12-16T00:00:00+00:00", end, "SMART")
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2", plan=[unreadable]))
+    with patch(FLEET_UTCNOW, return_value=NOW):
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is False
+        unreadable["type"] = "BOOST"
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
+
+
 async def test_a_poll_clears_the_shown_switch_state(make_coord) -> None:
     coord = _coord_with_fleet(make_coord, _car("CAR2"))
     switch = FleetSmartCharging(coord, {"id": "CAR2"}, [])

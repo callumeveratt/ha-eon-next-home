@@ -262,6 +262,21 @@ async def test_a_new_slot_after_one_finishes_is_a_new_plan(hass, make_coord) -> 
     assert len(events) == 1
 
 
+@pytest.mark.parametrize("end", ["2026-13-45T00:30:00+00:00", 1797382740])
+async def test_a_slot_end_that_cant_be_read_does_not_stop_the_poll(
+    hass, make_coord, end
+) -> None:
+    """It's kept as still to come, so the same slot again isn't a new plan."""
+    events = async_capture_events(hass, EVENT_PLAN_CHANGED)
+    coord = make_coord()
+    unreadable = {**EARLY, "end": end}
+    await _poll(hass, coord, _snapshot([unreadable]))
+    await _poll(hass, coord, _snapshot([unreadable]))
+    assert events == []
+    await _poll(hass, coord, _snapshot([unreadable, LATE]))
+    assert len(events) == 1
+
+
 async def test_previous_energy_is_the_latest_seen(hass, make_coord) -> None:
     coord = make_coord()
     events = async_capture_events(hass, EVENT_PLAN_CHANGED)

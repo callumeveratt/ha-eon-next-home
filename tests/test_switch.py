@@ -37,6 +37,8 @@ def test_is_off_when_dispatch_source_is_null() -> None:
         ("2026-12-16T00:59:00+00:00", False),  # over
         ("2026-12-16T00:59:00", True),  # no time zone: can't tell it's over
         (None, True),
+        ("2026-13-45T00:59:00+00:00", True),  # an impossible date
+        (1797382740, True),  # not text
     ],
 )
 def test_a_boost_that_has_ended_does_not_count(end, on) -> None:
