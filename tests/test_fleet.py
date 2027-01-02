@@ -294,6 +294,24 @@ async def test_window_and_plan_attributes_use_only_slots_still_to_come(
     ]
 
 
+@pytest.mark.parametrize("key", ["start", "end"])
+@pytest.mark.parametrize(
+    "value", ["2026-13-45T04:00:00+00:00", 1797382740, "2026-12-16T04:00:00", None]
+)
+async def test_a_slot_that_cant_be_placed_in_time_is_left_out(
+    make_coord, key, value
+) -> None:
+    later = _slot("2026-12-16T02:00:00+00:00", "2026-12-16T05:00:00+00:00")
+    plan = [
+        _slot("2026-12-16T00:30:00+00:00", "2026-12-16T01:30:00+00:00"),
+        {**later, key: value},
+    ]
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2", plan=plan))
+    with patch(UTCNOW, return_value=NOW):
+        sensor = EonNextFleetSensor(coord, {"id": "CAR2"}, [], "window_end")
+        assert sensor.native_value == datetime(2026, 12, 16, 1, 30, tzinfo=UTC)
+
+
 async def test_no_plan_means_no_window(make_coord) -> None:
     coord = _coord_with_fleet(make_coord, _car("DEV1"))
     with patch(UTCNOW, return_value=NOW):

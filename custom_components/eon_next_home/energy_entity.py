@@ -11,7 +11,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES
-from .coordinator import EonNextEVCoordinator
+from .coordinator import EonNextEVCoordinator, _slot_time
 from .energy import EonNextTariffCoordinator, FuelTariff
 
 
@@ -95,8 +95,9 @@ def smart_slots(
     With smart_only (the default), boost slots are left out: E.ON bills boost
     charging at the normal rate, so only smart-charging slots make the home's
     rate cheap. smart_only=False gives every planned slot, boost included (the
-    Smart Charge Slot Active and Plan Late sensors). Slots without a UTC
-    offset are skipped, as they can't be placed in time.
+    Smart Charge Slot Active and Plan Late sensors). Slots whose start or end
+    can't be read, or has no UTC offset, are skipped: they can't be placed in
+    time.
     """
     slots = []
     for d in (ev_data or {}).get("plannedDispatches") or []:
@@ -105,13 +106,8 @@ def smart_slots(
             and ((d.get("meta") or {}).get("source")) != DISPATCH_TYPE_SOURCES["SMART"]
         ):
             continue
-        start = dt_util.parse_datetime(
-            d.get("start") or ""
-        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        end = dt_util.parse_datetime(
-            d.get("end") or ""
-        )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        if start and end and start.tzinfo and end.tzinfo:
+        start, end = _slot_time(d.get("start")), _slot_time(d.get("end"))
+        if start and end:
             slots.append((start, end))
     return sorted(slots)
 

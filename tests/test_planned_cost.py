@@ -314,3 +314,14 @@ async def test_created_with_a_car_and_an_electricity_tariff(
     assert len(found) == int(created)
     if created:
         assert found[0]._ev is data.ev
+
+
+@pytest.mark.parametrize("key", ["start", "end"])
+@pytest.mark.parametrize(
+    "value", ["2026-13-45T04:00:00+00:00", 1797382740, "2026-12-06T04:00:00", None]
+)
+def test_a_slot_whose_times_cant_be_read_leaves_the_cost_unknown(key, value) -> None:
+    good = _slot(_at(2), _at(4), "-20.0")
+    sensor = _sensor(_tariff(), [good, {**good, key: value}])
+    assert sensor.native_value is None
+    assert [s["cost"] for s in sensor.extra_state_attributes["slots"]] == [1.3, None]

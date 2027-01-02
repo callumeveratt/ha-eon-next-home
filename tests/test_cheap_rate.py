@@ -690,3 +690,16 @@ def test_a_slot_with_no_length_isnt_a_cheap_stretch() -> None:
     value, attrs = _cheap_until(NOW, slots)
     assert value is None
     assert attrs["next_start"] == _utc(6, 0).isoformat()
+
+
+@pytest.mark.parametrize("key", ["start", "end"])
+@pytest.mark.parametrize(
+    "value", ["2026-13-45T14:30:00+00:00", 1797382740, "2026-12-05T14:30:00", None]
+)
+def test_a_slot_whose_times_cant_be_read_is_skipped(key, value) -> None:
+    """It can't be placed in time, but the plan's other slots still count."""
+    unreadable = {**DAYTIME_SLOT, key: value}
+    for slots, on in (([unreadable], False), ([unreadable, DAYTIME_SLOT], True)):
+        tariffs, ev = _coordinators(_tariff(), slots)
+        with _at(NOW):
+            assert bs.EonNextCheapRateBinarySensor(tariffs, ev).is_on is on

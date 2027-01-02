@@ -533,3 +533,15 @@ def test_the_same_car_keeps_its_wait() -> None:
     with _at(NOW + timedelta(minutes=15)):
         assert sensor.is_on is True
         assert sensor.extra_state_attributes["waiting_since"] == NOW.isoformat()
+
+
+@pytest.mark.parametrize("end", ["2026-13-45T04:00:00+00:00", 1797382740, None])
+def test_a_plan_whose_times_cant_be_read_is_still_a_plan(end) -> None:
+    sensor = _sensor(_data(slots=[(SLOT[0], end)]))
+    # New data each time, as a real poll brings: the same again confirms nothing
+    for minutes in (0, 20):
+        when = NOW + timedelta(minutes=minutes)
+        _update(sensor, _data(slots=[(SLOT[0], end)]), when)
+    with _at(when):
+        assert sensor.is_on is False
+        assert sensor.extra_state_attributes["waiting_since"] is None

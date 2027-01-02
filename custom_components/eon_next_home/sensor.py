@@ -25,7 +25,13 @@ from homeassistant.util import dt as dt_util
 
 from .account import EonNextAccountCoordinator
 from .const import ATTRIBUTION, DISPATCH_TYPE_SOURCES, SMART_CONTROL_MANAGED_STATES
-from .coordinator import EonNextEVCoordinator, _ev_device, _reading, fleet_cars
+from .coordinator import (
+    EonNextEVCoordinator,
+    _ev_device,
+    _reading,
+    _slot_time,
+    fleet_cars,
+)
 from .energy import (
     CURRENCY,
     DayTotal,
@@ -154,9 +160,7 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         icon="mdi:clock-start",
         device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda d: (
-            datetime.fromisoformat(disp[0]["start"])
-            if (disp := _dispatches(d))
-            else None
+            _slot_time(disp[0].get("start")) if (disp := _dispatches(d)) else None
         ),
         attrs_fn=_dispatch_attrs,
     ),
@@ -166,9 +170,7 @@ SENSOR_DESCRIPTIONS: tuple[EonNextEVSensorDescription, ...] = (
         icon="mdi:clock-end",
         device_class=SensorDeviceClass.TIMESTAMP,
         value_fn=lambda d: (
-            datetime.fromisoformat(disp[-1]["end"])
-            if (disp := _dispatches(d))
-            else None
+            _slot_time(disp[-1].get("end")) if (disp := _dispatches(d)) else None
         ),
     ),
     EonNextEVSensorDescription(
@@ -931,15 +933,10 @@ class EonNextPlannedCostSensor(EonNextCheapRateEntity, SensorEntity):
 def _priced(tariff: FuelTariff, dispatch: dict[str, Any]) -> dict[str, Any]:
     """One planned slot with its rate (GBP/kWh) and cost (GBP), None if unknown."""
     source = (dispatch.get("meta") or {}).get("source")
-    start = dt_util.parse_datetime(
-        dispatch.get("start") or ""
-    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-    end = dt_util.parse_datetime(
-        dispatch.get("end") or ""
-    )  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
+    start, end = _slot_time(dispatch.get("start")), _slot_time(dispatch.get("end"))
     kwh = _slot_kwh(dispatch.get("delta"))
     rate = None
-    if start and end and start.tzinfo and end.tzinfo:
+    if start and end:
         if (
             source == DISPATCH_TYPE_SOURCES["SMART"]
             and tariff.off_peak_rate is not None
@@ -993,19 +990,12 @@ _FLEET_NAMES = {
 }
 
 
-def _iso(value: Any) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value) if value else None
-    except (TypeError, ValueError):
-        return None
-
-
 def _future_plan(car: dict[str, Any]) -> list[tuple[datetime, datetime, dict]]:
     """The car's planned slots that haven't ended yet, in time order."""
     now = dt_util.utcnow()
     slots = []
     for slot in car.get("plan") or []:
-        start, end = _iso(slot.get("start")), _iso(slot.get("end"))
+        start, end = _slot_time(slot.get("start")), _slot_time(slot.get("end"))
         if start and end and end > now:
             slots.append((start, end, slot))
     return sorted(slots, key=lambda x: x[0])

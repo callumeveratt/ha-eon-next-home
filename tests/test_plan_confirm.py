@@ -20,11 +20,16 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
+    MockEntityPlatform,
     async_capture_events,
+    async_fire_time_changed,
 )
 from test_auth_and_coordinator import _ev, make_coord  # noqa: F401
 
 import custom_components.eon_next_home as integration
+from custom_components.eon_next_home.binary_sensor import (
+    EonNextSlotActiveBinarySensor,
+)
 from custom_components.eon_next_home.const import (
     CONF_ADAPTIVE_POLLING,
     CONF_SCAN_INTERVAL,
@@ -36,7 +41,8 @@ from custom_components.eon_next_home.const import (
     SERVICE_REPLAN,
     SERVICE_SET_CHARGE_PREFERENCES,
 )
-from custom_components.eon_next_home.coordinator import describe_plan
+from custom_components.eon_next_home.coordinator import _slot_time, describe_plan
+from custom_components.eon_next_home.sensor import SENSOR_DESCRIPTIONS
 
 SLEEP = "custom_components.eon_next_home.coordinator.asyncio.sleep"
 EARLY = {
@@ -260,6 +266,72 @@ async def test_a_new_slot_after_one_finishes_is_a_new_plan(hass, make_coord) -> 
     await _poll(hass, coord, _snapshot([_ended(), EARLY]))
     await _poll(hass, coord, _snapshot([EARLY, LATE]))
     assert len(events) == 1
+
+
+@pytest.mark.parametrize("end", ["2026-13-45T00:30:00+00:00", 1797382740])
+async def test_a_slot_end_that_cant_be_read_does_not_stop_the_slot_sensors(
+    hass, make_coord, freezer, caplog, end
+) -> None:
+    """Slot Active still turns off on time, rather than keeping its last state."""
+    freezer.move_to("2026-12-16T00:00:00+00:00")
+    running = {
+        **EARLY,
+        "start": "2026-12-15T23:30:00+00:00",
+        "end": "2026-12-16T00:30:00+00:00",
+    }
+    unreadable = {**EARLY, "start": "2026-12-16T03:00:00+00:00", "end": end}
+    coord = make_coord()
+    coord.device_id = "DEV1"
+    coord.update_interval = None
+    sensor = EonNextSlotActiveBinarySensor(coord)
+    query = AsyncMock(return_value=_snapshot([running]))
+    with patch.object(coord, "async_graphql_query", query):
+        await coord.async_refresh()
+        await MockEntityPlatform(hass).async_add_entities([sensor])
+        query.return_value = _snapshot([running, unreadable])
+        await coord.async_refresh()
+        await hass.async_block_till_done()
+    assert coord.last_update_success is True
+    assert hass.states.get(sensor.entity_id).state == "on"
+    freezer.move_to("2026-12-16T00:30:00+00:00")
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(sensor.entity_id).state == "off"
+    assert "Unexpected error" not in caplog.text
+    await sensor.async_remove()
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (
+            "2026-12-16T00:30:00+00:00",
+            datetime(2026, 12, 16, 0, 30, tzinfo=dt_util.UTC),
+        ),
+        ("2026-12-16T00:30:00", None),  # no offset
+        ("2026-13-45T00:30:00+00:00", None),  # an impossible date
+        ("soon", None),
+        ("", None),
+        (1797382740, None),
+        (None, None),
+    ],
+)
+def test_slot_time(value, expected) -> None:
+    assert _slot_time(value) == expected
+
+
+@pytest.mark.parametrize(
+    "key, field", [("next_dispatch_start", "start"), ("next_dispatch_end", "end")]
+)
+def test_a_window_time_without_an_offset_is_unknown(key, field) -> None:
+    """Home Assistant refuses a time without one, which would stop the sensor."""
+    window = next(d for d in SENSOR_DESCRIPTIONS if d.key == key)
+    assert window.value_fn({"plannedDispatches": [EARLY]}) == datetime.fromisoformat(
+        EARLY[field]
+    )
+    naive = {**EARLY, field: "2099-12-07T02:00:00"}
+    assert window.value_fn({"plannedDispatches": [naive]}) is None
+    assert window.value_fn({"plannedDispatches": []}) is None
 
 
 @pytest.mark.parametrize("end", ["2026-13-45T00:30:00+00:00", 1797382740])

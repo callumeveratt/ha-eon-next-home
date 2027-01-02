@@ -463,9 +463,8 @@ class EonNextNoPlanBinarySensor(
         )
         if state.upper() != "SMART_CONTROL_CAPABLE":
             waiting: bool | None = False
-        elif smart_slots(
-            data, smart_only=False
-        ):  # pragma: no mutate: None and False are both falsy
+        elif data.get("plannedDispatches"):
+            # Any slot counts, even one whose times can't be read: E.ON has planned
             waiting = False
         elif soc is None or target is None:
             waiting = None
