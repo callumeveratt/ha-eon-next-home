@@ -28,6 +28,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import (
     ATTRIBUTION,
@@ -37,6 +38,7 @@ from .const import (
 )
 from .coordinator import (
     EonNextEVCoordinator,
+    _live,
     _schedules_of,
     describe_preferences,
     fleet_cars,
@@ -321,8 +323,10 @@ class FleetBoostCharge(_FleetSwitch):
         car = self._car()
         if car is None:
             return None
+        # A plan kept from an earlier poll can hold a boost that's now over
         return any(
-            (s.get("type") or "").upper() == "BOOST" for s in car.get("plan") or []
+            (s.get("type") or "").upper() == "BOOST"
+            for s in _live(car.get("plan") or [], dt_util.utcnow())
         )
 
     async def async_turn_on(self, **kwargs: Any) -> None:

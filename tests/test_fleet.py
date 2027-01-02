@@ -47,6 +47,7 @@ from custom_components.eon_next_home.time import EonNextEVReadyByTime
 
 NOW = datetime(2026, 12, 16, 1, 0, tzinfo=UTC)
 UTCNOW = "custom_components.eon_next_home.sensor.dt_util.utcnow"
+FLEET_UTCNOW = "custom_components.eon_next_home.fleet.dt_util.utcnow"
 DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
 
 
@@ -293,6 +294,24 @@ async def test_window_and_plan_attributes_use_only_slots_still_to_come(
     ]
 
 
+@pytest.mark.parametrize("key", ["start", "end"])
+@pytest.mark.parametrize(
+    "value", ["2026-13-45T04:00:00+00:00", 1797382740, "2026-12-16T04:00:00", None]
+)
+async def test_a_slot_that_cant_be_placed_in_time_is_left_out(
+    make_coord, key, value
+) -> None:
+    later = _slot("2026-12-16T02:00:00+00:00", "2026-12-16T05:00:00+00:00")
+    plan = [
+        _slot("2026-12-16T00:30:00+00:00", "2026-12-16T01:30:00+00:00"),
+        {**later, key: value},
+    ]
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2", plan=plan))
+    with patch(UTCNOW, return_value=NOW):
+        sensor = EonNextFleetSensor(coord, {"id": "CAR2"}, [], "window_end")
+        assert sensor.native_value == datetime(2026, 12, 16, 1, 30, tzinfo=UTC)
+
+
 async def test_no_plan_means_no_window(make_coord) -> None:
     coord = _coord_with_fleet(make_coord, _car("DEV1"))
     with patch(UTCNOW, return_value=NOW):
@@ -534,10 +553,38 @@ async def test_switch_states_follow_eon(make_coord) -> None:
     assert FleetSmartCharging(coord, {"id": "DEV1"}, []).is_on is True
     assert FleetSmartCharging(coord, {"id": "CAR2"}, []).is_on is False
     assert FleetBoostCharge(coord, {"id": "DEV1"}, []).is_on is False
-    assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
+    with patch(FLEET_UTCNOW, return_value=NOW):
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
     assert FleetBoostCharge(coord, {"id": "GONE"}, []).is_on is None
     del boosting["status"]["isSuspended"]
     assert FleetSmartCharging(coord, {"id": "CAR2"}, []).is_on is None
+
+
+async def test_an_ended_boost_does_not_hide_a_running_one(make_coord) -> None:
+    """A car's kept plan can hold a finished boost: only one still to end counts."""
+    plan = [
+        _slot("2026-12-16T00:00:00+00:00", "2026-12-16T00:30:00+00:00", "BOOST"),
+        _slot("2026-12-16T00:45:00+00:00", "2026-12-16T01:30:00+00:00", "SMART"),
+        _slot("2026-12-16T00:50:00+00:00", "2026-12-16T01:15:00+00:00", "BOOST"),
+    ]
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2", plan=plan))
+    with patch(FLEET_UTCNOW, return_value=NOW):
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
+        plan.pop()
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is False
+
+
+@pytest.mark.parametrize("end", ["2026-13-45T00:30:00+00:00", 1797382740])
+async def test_an_unreadable_slot_end_does_not_stop_the_boost_switch(
+    make_coord, end
+) -> None:
+    """A slot whose end can't be read counts as still to end, whatever its type."""
+    unreadable = _slot("2026-12-16T00:00:00+00:00", end, "SMART")
+    coord = _coord_with_fleet(make_coord, _car("DEV1"), _car("CAR2", plan=[unreadable]))
+    with patch(FLEET_UTCNOW, return_value=NOW):
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is False
+        unreadable["type"] = "BOOST"
+        assert FleetBoostCharge(coord, {"id": "CAR2"}, []).is_on is True
 
 
 async def test_a_poll_clears_the_shown_switch_state(make_coord) -> None:

@@ -12,9 +12,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import ATTRIBUTION, MUTATION_BOOST_CHARGE, MUTATION_SMART_CONTROL
-from .coordinator import EonNextEVCoordinator, _ev_device
+from .coordinator import EonNextEVCoordinator, _ev_device, _live
 from .energy import EonNextConfigEntry, offer
 from .fleet import FleetBoostCharge, FleetSmartCharging, async_setup_fleet
 
@@ -91,9 +92,10 @@ class EonNextEVBoostChargeSwitch(CoordinatorEntity[EonNextEVCoordinator], Switch
             return None
 
         dispatches = self.coordinator.data.get("plannedDispatches") or []
+        # A plan kept from an earlier poll can hold a boost that's now over
         return any(
             ((d.get("meta") or {}).get("source") or "").lower() in self.BOOST_SOURCES
-            for d in dispatches
+            for d in _live(dispatches, dt_util.utcnow())
         )
 
     @property

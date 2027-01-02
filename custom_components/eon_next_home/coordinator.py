@@ -1671,6 +1671,18 @@ def _plan_key(dispatches: list[dict[str, Any]]) -> tuple[tuple[Any, Any, Any], .
     return tuple((d.get("start"), d.get("end"), d.get("type")) for d in dispatches)
 
 
+def _slot_time(value: Any) -> datetime | None:
+    """A slot's start or end, or None if it can't be placed in time.
+
+    That's one that is missing, isn't a date and time, or has no UTC offset.
+    """
+    try:
+        when = dt_util.parse_datetime(value)
+    except (TypeError, ValueError):  # not text, or an impossible date
+        return None
+    return when if when and when.tzinfo else None
+
+
 def _live(dispatches: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
     """The slots that haven't finished by `now`.
 
@@ -1679,11 +1691,8 @@ def _live(dispatches: list[dict[str, Any]], now: datetime) -> list[dict[str, Any
     """
     live = []
     for dispatch in dispatches:
-        end = dt_util.parse_datetime(
-            dispatch.get("end")
-            or ""  # pragma: no mutate: parse_datetime("") and ("XXXX") are both None
-        )
-        if end is None or end.tzinfo is None or end > now:
+        end = _slot_time(dispatch.get("end"))
+        if end is None or end > now:
             live.append(dispatch)
     return live
 
